@@ -1,5 +1,6 @@
 using HarmonyLib;
 using Godot;
+using System.Collections.Generic;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
 
@@ -8,11 +9,10 @@ namespace sts2decktracker
 	[HarmonyPatch(typeof(NCombatUi), nameof(NCombatUi._Ready))]
 	public static class DeckTrackerInjectionPatch
 	{
-		private static CardListPanel _drawPilePanel;
-		private static CardListPanel _discardPilePanel;
+		private static readonly Dictionary<PileType, CardListPanel> _pilePanels = new();
 		private static TopCardPanel _topCardPanel;
-		internal static Vector2? _savedDrawCustomPos;
-		internal static Vector2? _savedDiscardCustomPos;
+		// 전투 간(같은 런 안)에 유지되는 임시 드래그 위치. 메인 메뉴 복귀 시 초기화된다.
+		private static readonly Dictionary<PileType, Vector2> _savedCustomPos = new();
 		internal static bool _isReturningToMainMenu = false;
 
 		public static void Postfix(NCombatUi __instance)
@@ -22,37 +22,15 @@ namespace sts2decktracker
 				_isReturningToMainMenu = false;
 				var settings = ModSettings.Load();
 
-				var drawPos = new Vector2(settings.DrawPileX, settings.DrawPileY);
-				_drawPilePanel = new CardListPanel();
-				_drawPilePanel.SetPileType(PileType.Draw);
-				_drawPilePanel.SetSettings(settings);
-				_drawPilePanel.SetDefaultPosition(drawPos);
-				_drawPilePanel.CustomMinimumSize = new Vector2(settings.PanelWidth, settings.PanelHeight);
-				_drawPilePanel.Size = new Vector2(settings.PanelWidth, settings.PanelHeight);
-				_drawPilePanel.Position = drawPos;
-				__instance.AddChild(_drawPilePanel);
+				var drawPanel = CreatePilePanel(__instance, PileType.Draw, settings);
 
 				_topCardPanel = new TopCardPanel();
 				_topCardPanel.SetSettings(settings);
-				_topCardPanel.SetDrawPilePanel(_drawPilePanel);
-				_topCardPanel.CustomMinimumSize = new Vector2(settings.PanelWidth, settings.PanelHeight);
-				_topCardPanel.Size = new Vector2(settings.PanelWidth, settings.PanelHeight);
+				_topCardPanel.SetDrawPilePanel(drawPanel);
+				ApplyPanelSize(_topCardPanel, settings);
 				__instance.AddChild(_topCardPanel);
 
-				var discardPos = new Vector2(settings.DiscardPileX, settings.DiscardPileY);
-				_discardPilePanel = new CardListPanel();
-				_discardPilePanel.SetPileType(PileType.Discard);
-				_discardPilePanel.SetSettings(settings);
-				_discardPilePanel.SetDefaultPosition(discardPos);
-				_discardPilePanel.CustomMinimumSize = new Vector2(settings.PanelWidth, settings.PanelHeight);
-				_discardPilePanel.Size = new Vector2(settings.PanelWidth, settings.PanelHeight);
-				_discardPilePanel.Position = discardPos;
-				__instance.AddChild(_discardPilePanel);
-
-				if (_savedDrawCustomPos.HasValue)
-					_drawPilePanel.SetCustomPosition(_savedDrawCustomPos.Value);
-				if (_savedDiscardCustomPos.HasValue)
-					_discardPilePanel.SetCustomPosition(_savedDiscardCustomPos.Value);
+				CreatePilePanel(__instance, PileType.Discard, settings);
 			}
 			catch (System.Exception ex)
 			{
@@ -61,33 +39,53 @@ namespace sts2decktracker
 			}
 		}
 
+		private static CardListPanel CreatePilePanel(NCombatUi parent, PileType pileType, ModSettings settings)
+		{
+			var defaultPos = GetDefaultPosition(pileType, settings);
+			var panel = new CardListPanel();
+			panel.SetPileType(pileType);
+			panel.SetSettings(settings);
+			panel.SetDefaultPosition(defaultPos);
+			ApplyPanelSize(panel, settings);
+			panel.Position = defaultPos;
+			parent.AddChild(panel);
+
+			if (_savedCustomPos.TryGetValue(pileType, out var saved))
+				panel.SetCustomPosition(saved);
+
+			_pilePanels[pileType] = panel;
+			return panel;
+		}
+
+		private static Vector2 GetDefaultPosition(PileType pileType, ModSettings settings)
+			=> pileType == PileType.Draw
+				? new Vector2(settings.DrawPileX, settings.DrawPileY)
+				: new Vector2(settings.DiscardPileX, settings.DiscardPileY);
+
+		private static void ApplyPanelSize(Control panel, ModSettings settings)
+		{
+			var size = new Vector2(settings.PanelWidth, settings.PanelHeight);
+			panel.CustomMinimumSize = size;
+			panel.Size = size;
+		}
+
 		public static void ApplySettings(ModSettings settings)
 		{
 			try
 			{
-				if (_drawPilePanel != null && IsNodeValid(_drawPilePanel))
+				foreach (var (pileType, panel) in _pilePanels)
 				{
-					_drawPilePanel.CustomMinimumSize = new Vector2(settings.PanelWidth, settings.PanelHeight);
-					_drawPilePanel.Size = new Vector2(settings.PanelWidth, settings.PanelHeight);
-					_drawPilePanel.SetSettings(settings);
-					_drawPilePanel.SetDefaultPosition(new Vector2(settings.DrawPileX, settings.DrawPileY));
-					Godot.Callable.From(_drawPilePanel.UpdatePositionPublic).CallDeferred();
-				}
-
-				if (_discardPilePanel != null && IsNodeValid(_discardPilePanel))
-				{
-					_discardPilePanel.CustomMinimumSize = new Vector2(settings.PanelWidth, settings.PanelHeight);
-					_discardPilePanel.Size = new Vector2(settings.PanelWidth, settings.PanelHeight);
-					_discardPilePanel.SetSettings(settings);
-					_discardPilePanel.SetDefaultPosition(new Vector2(settings.DiscardPileX, settings.DiscardPileY));
-					Godot.Callable.From(_discardPilePanel.UpdatePositionPublic).CallDeferred();
+					if (!IsNodeValid(panel)) continue;
+					ApplyPanelSize(panel, settings);
+					panel.SetSettings(settings);
+					panel.SetDefaultPosition(GetDefaultPosition(pileType, settings));
+					Callable.From(panel.UpdatePositionPublic).CallDeferred();
 				}
 
 				if (_topCardPanel != null && GodotObject.IsInstanceValid(_topCardPanel))
 				{
 					_topCardPanel.SetSettings(settings);
-					_topCardPanel.CustomMinimumSize = new Vector2(settings.PanelWidth, settings.PanelHeight);
-					_topCardPanel.Size = new Vector2(settings.PanelWidth, settings.PanelHeight);
+					ApplyPanelSize(_topCardPanel, settings);
 				}
 			}
 			catch (System.Exception ex)
@@ -97,33 +95,25 @@ namespace sts2decktracker
 		}
 
 		internal static void SaveCustomPosition(PileType pileType, Vector2 pos)
-		{
-			if (pileType == PileType.Draw)
-				_savedDrawCustomPos = pos;
-			else
-				_savedDiscardCustomPos = pos;
-		}
+			=> _savedCustomPos[pileType == PileType.Draw ? PileType.Draw : PileType.Discard] = pos;
 
 		internal static void ClearCustomPosition(PileType pileType)
-		{
-			if (pileType == PileType.Draw)
-				_savedDrawCustomPos = null;
-			else
-				_savedDiscardCustomPos = null;
-		}
+			=> _savedCustomPos.Remove(pileType == PileType.Draw ? PileType.Draw : PileType.Discard);
 
 		internal static void OnReturnToMainMenu()
 		{
 			try
 			{
 				_isReturningToMainMenu = true;
-				_drawPilePanel?.ResetTemporaryState();
-				_discardPilePanel?.ResetTemporaryState();
+				foreach (var panel in _pilePanels.Values)
+					panel?.ResetTemporaryState();
+
 				var settings = ModSettings.Load();
 				if (settings.RememberCustomPosition)
 				{
-					var drawPos = _drawPilePanel?.GetCustomPosition();
-					var discardPos = _discardPilePanel?.GetCustomPosition();
+					// Prefix(노드 해제 전)이므로 static 임시 필드가 아니라 패널에서 직접 읽는다.
+					var drawPos = GetPanelCustomPosition(PileType.Draw);
+					var discardPos = GetPanelCustomPosition(PileType.Discard);
 					if (drawPos.HasValue)
 					{
 						settings.DrawPileX = (int)drawPos.Value.X;
@@ -137,8 +127,7 @@ namespace sts2decktracker
 					settings.Save();
 				}
 				// 메인 메뉴 복귀 시 임시 위치 초기화 (런 종료)
-				_savedDrawCustomPos = null;
-				_savedDiscardCustomPos = null;
+				_savedCustomPos.Clear();
 			}
 			catch (System.Exception ex)
 			{
@@ -146,62 +135,14 @@ namespace sts2decktracker
 			}
 		}
 
+		private static Vector2? GetPanelCustomPosition(PileType pileType)
+			=> _pilePanels.TryGetValue(pileType, out var panel) ? panel?.GetCustomPosition() : null;
+
 		private static bool IsNodeValid(CardListPanel panel)
 		{
-			if (panel == null)
+			if (panel == null || !GodotObject.IsInstanceValid(panel))
 				return false;
-			try
-			{
-				return panel.IsInsideTree();
-			}
-			catch
-			{
-				return false;
-			}
+			return panel.IsInsideTree();
 		}
 	}
-
-	[HarmonyPatch(typeof(NCombatUi), "OnCombatWon")]
-	public static class DeckTrackerCombatWonPatch
-	{
-		public static void Postfix(NCombatUi __instance)
-		{
-			try
-			{
-				foreach (Node child in __instance.GetChildren())
-				{
-					if (child is CardListPanel panel)
-					{
-						panel.Visible = false;
-						panel.QueueFree();
-					}
-					else if (child is TopCardPanel topPanel)
-					{
-						topPanel.Visible = false;
-						topPanel.QueueFree();
-					}
-				}
-			}
-			catch (System.Exception ex)
-			{
-				GD.PrintErr($"[DeckTrackerCombatWonPatch] Failed to remove panels: {ex.Message}");
-			}
-		}
-	}
-
-	[HarmonyPatch]
-	public static class NGameReturnToMenuPatch
-	{
-		static System.Reflection.MethodInfo TargetMethod()
-		{
-			var type = AccessTools.TypeByName("MegaCrit.Sts2.Core.Nodes.NGame");
-			return AccessTools.Method(type, "ReturnToMainMenu");
-		}
-
-		static void Prefix()
-		{
-			DeckTrackerInjectionPatch.OnReturnToMainMenu();
-		}
-	}
-
 }
