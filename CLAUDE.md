@@ -21,8 +21,14 @@ Slay the Spire 2 덱 트래커 Harmony 모드. Godot 4 + C# + HarmonyLib으로 �
 
 ```
 DeckTrackerInjectionPatch.cs   # Harmony 패치 진입점, 패널 생성/위치 관리
+DeckTrackerCombatWonPatch.cs   # 전투 승리 시 패널 제거
+NGameReturnToMenuPatch.cs      # 메인 메뉴 복귀 처리
 CardListPanel/
   CardListPanel.cs             # 드로우/디스카드 파일 표시 패널 (핵심)
+  CardRowFactory.cs            # 두 패널 공용 행 UI 빌더 (라벨 스타일, 배지, 코스트 아이콘)
+  OpacityFader.cs              # idle/active 투명도 전환 공용 상태
+  CardHoverTracker.cs          # 카드 호버 툴팁 판정
+  MiniSettingsPanel.cs         # ⚙ 버튼 미니 설정 팝업
   TopCardPanel.cs              # "▲ NEXT" 탑 카드 표시 패널
   TopCardTracker.cs            # 맨 위 카드 등록부 (HashSet)
 SettingsUI/
