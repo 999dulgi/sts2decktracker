@@ -10,7 +10,7 @@ namespace sts2decktracker
 {
     public partial class CardListPanel : Panel
     {
-        private const float ScrollableBottomY = 790f;   // 스크롤 자동 높이의 화면 하단 기준(해상도 의존)
+        private const float ScrollableBottomY = 790f;
         private const float PanelVerticalPadding = 20f;
         private const float ButtonStripWidth = 28f;
         private const float ButtonSize = 24f;
@@ -29,6 +29,7 @@ namespace sts2decktracker
         private bool _hasCustomPosition = false;
         private Vector2 _customPosition;
         private readonly Dictionary<string, RowView> _rowsByKey = new();
+        private int _perfRebuildCount; // [PERF] 계측용
         private readonly Random _random = new();
 
         private sealed class RowView
@@ -36,6 +37,7 @@ namespace sts2decktracker
             public HBoxContainer Root;
             public Control ClipContainer;
             public Label CountLabel;
+            public CardRowFactory.CardRowParts Parts;
             public Control EnergyCostContainer;
             public Control StarCostContainer;
             public int CostHash;
@@ -57,8 +59,6 @@ namespace sts2decktracker
             _pileWatcher.GroupRemoved = OnGroupRemoved;
         }
 
-        // ───────────── 외부 API ─────────────
-
         public void SetPileType(PileType pileType)
         {
             _pileType = pileType;
@@ -69,8 +69,7 @@ namespace sts2decktracker
         {
             _settings = settings;
             _fader.Configure(settings);
-            if (_contentContainer != null)
-                _contentContainer.Modulate = new Color(1, 1, 1, _fader.Current);
+            ApplyFadeToAllRows();
             ApplyScrollSettings();
             _miniSettings?.Refresh();
             if (_pileWatcher.CurrentPile != null && _cardList != null)
@@ -170,7 +169,6 @@ namespace sts2decktracker
             _scrollContainer.MouseFilter = MouseFilterEnum.Ignore;
             Callable.From(() => _scrollContainer.GetVScrollBar().Modulate = Colors.Transparent).CallDeferred();
 
-            // 버튼 스트립/미니 설정은 SetMouseIgnoreRecursive 이후 추가하므로 MouseFilter 기본값(Stop)이 유지된다.
             bool isDiscard = _pileType == PileType.Discard;
             CreateButtonStrip(isDiscard);
 
@@ -201,10 +199,7 @@ namespace sts2decktracker
             {
                 _buttonStrip.AnchorLeft = 1f; _buttonStrip.AnchorRight = 1f;
                 _buttonStrip.OffsetLeft = -ButtonStripWidth; _buttonStrip.OffsetRight = 0f;
-            }
 
-            if (!isDiscard)
-            {
                 _settingsBtn = CreateStripButton("⚙");
                 _settingsBtn.Pressed += () => _miniSettings?.Toggle();
                 _buttonStrip.AddChild(_settingsBtn);
@@ -330,8 +325,8 @@ namespace sts2decktracker
             UpdateButtonVisibility(mousePos);
             UpdateHoverTooltip(mousePos);
 
-            if (_fader.Step(delta) && _contentContainer != null)
-                _contentContainer.Modulate = new Color(1, 1, 1, _fader.Current);
+            if (_fader.Step(delta))
+                ApplyFadeToAllRows();
 
             if (!_pileWatcher.Tick())
                 return;
@@ -365,13 +360,16 @@ namespace sts2decktracker
 
         // ───────────── 파일 감시자 콜백 ─────────────
 
-        // _pileWatcher가 파일 전환/증분 갱신 누락을 감지했을 때 호출된다. 두 경우 모두
-        // 전체 재구성 + 다이나믹 높이 갱신 + (인텐트 투명도 모드가 아니면) 활성 오파시티로의 복귀가 필요하다.
+        // _pileWatcher가 갱신 누락을 감지했을 때 호출
         private void OnPileNeedsFullRebuild()
         {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             UpdateCardList(_pileWatcher.CurrentPile);
             UpdateDynamicHeight();
             _fader.Activate(_settings);
+            sw.Stop();
+            _perfRebuildCount++;
+            GD.Print($"[PERF] {_pileWatcher.PileType} FullRebuild #{_perfRebuildCount} {sw.Elapsed.TotalMilliseconds:F2}ms cards={_pileWatcher.CurrentPile?.Cards.Count} rows={_rowsByKey.Count} reasons=[{_pileWatcher.LastRebuildReasons}] total=[{_pileWatcher.TotalRebuildReasons}]");
         }
 
         private void OnGroupCountChanged(string key, CardModel card, int newCount)
@@ -382,10 +380,7 @@ namespace sts2decktracker
             }
             else
             {
-                // 카드가 파일에서 완전히 빠졌다가(카운트 0인 "좀비" 상태) 다시 들어오는 경우: row가 없는데
-                // 라벨만 갱신하면 아무 일도 안 일어나 카드가 화면에서 사라진 것처럼 보이므로 row를 새로
-                // 만들어야 한다. 이때 그냥 끝에 붙이면 순서가 흔들려 보이므로 ShuffledOrder상의 원래
-                // 위치에 맞춰 넣는다.
+                // 카드가 파일에서 완전히 빠졌다가(카운트 0인 상태) 다시 들어오는 경우 row를 새로 만들어 붙임
                 var newRow = BuildCardRow(card, newCount);
                 if (newRow != null)
                 {
@@ -402,8 +397,6 @@ namespace sts2decktracker
 
         private void OnGroupCreated(string key, CardModel card)
         {
-            // 그룹 키가 캐싱된 뒤 실제 상태(파워/인챈트 등)가 바뀌기 전에 같은 key로 먼저 추가됐다가
-            // 고아가 된 이전 row가 있을 수 있다. 덮어쓰기 전에 반드시 정리해야 한다.
             RemoveRow(key);
 
             var row = BuildCardRow(card, 1);
@@ -456,7 +449,6 @@ namespace sts2decktracker
 
             _hover.HideTip();
 
-            // 증분 경로(OnCardAdded/OnCardRemoved)가 놓친 게 있어도 여기서 파일 실제 내용과 다시 맞춘다.
             _pileWatcher.ResyncTrackedCards(pile);
 
             var cardGroups = new Dictionary<string, (CardModel card, int count)>();
@@ -472,12 +464,11 @@ namespace sts2decktracker
             List<(CardModel card, int count)> displayGroups;
             if (_pileWatcher.ShuffledOrder == null || _pileWatcher.ShuffledOrder.Count == 0)
             {
-                displayGroups = new List<(CardModel card, int count)>(cardGroups.Values);
+                displayGroups = [.. cardGroups.Values];
                 SortGroups(displayGroups, _settings?.CardSortMode ?? CardSortMode.Random);
             }
             else
             {
-                // 기존 순서를 유지하되 사라진 그룹은 count 0(좀비)으로 남기고, 새 그룹은 끝에 붙인다.
                 displayGroups = new List<(CardModel card, int count)>();
                 var remainingCards = new Dictionary<string, (CardModel card, int count)>(cardGroups);
 
@@ -590,105 +581,37 @@ namespace sts2decktracker
 
         // ───────────── 행 빌드 ─────────────
 
-        private static RowView BuildFallbackRow(CardModel card)
+        private RowView BuildFallbackRow(CardModel card)
         {
             var root = new HBoxContainer();
             var label = new Label { Text = card.Title };
             label.AddThemeFontSizeOverride("font_size", 12);
             root.AddChild(label);
-            return new RowView { Root = root };
+            var view = new RowView { Root = root };
+            ApplyRowFade(view);
+            return view;
         }
 
         private RowView BuildCardRow(CardModel card, int count)
         {
             try
             {
-                var portrait = card.Portrait;
-                if (portrait == null)
+                var parts = CardRowFactory.BuildRowCore(card, count, _settings, "CardListPanel");
+                if (parts == null)
                     return BuildFallbackRow(card);
-
-                int cardHeight = _settings?.CardHeight ?? 36;
-                int cardWidth = _settings?.CardWidth ?? 280;
-                int cardImageWidth = _settings?.CardImageWidth ?? 202;
-
-                var cardRowContainer = new HBoxContainer
-                {
-                    CustomMinimumSize = new Vector2(cardWidth, cardHeight)
-                };
-                cardRowContainer.AddThemeConstantOverride("separation", 2);
-
-                var clipContainer = new Control
-                {
-                    CustomMinimumSize = new Vector2(cardImageWidth, cardHeight),
-                    Size = new Vector2(cardImageWidth, cardHeight),
-                    ClipContents = true,
-                    MouseFilter = Control.MouseFilterEnum.Ignore
-                };
-
-                var textureRect = new TextureRect
-                {
-                    Texture = portrait,
-                    ExpandMode = TextureRect.ExpandModeEnum.FitWidthProportional,
-                    StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered,
-                    MouseFilter = Control.MouseFilterEnum.Ignore,
-                };
-                textureRect.SetAnchorsPreset(LayoutPreset.FullRect, true);
-                // KeepAspectCovered는 주어진 사각형 안에서 중앙 정렬로 크롭하므로, 아래쪽 오프셋을 키워서
-                // 사각형을 아래로 늘리면 크롭 중심이 아래로 이동해 카드 아트의 더 위쪽이 보인다.
-                textureRect.OffsetBottom = portrait.GetHeight() * 0.4f;
-                clipContainer.AddChild(textureRect);
-
-                var labelRow = new HBoxContainer();
-                labelRow.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-                labelRow.MouseFilter = MouseFilterEnum.Ignore;
-                labelRow.AddThemeConstantOverride("separation", 0);
-                clipContainer.AddChild(labelRow);
-
-                var countLabel = new Label
-                {
-                    Text = count.ToString(),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    CustomMinimumSize = new Vector2(cardHeight, 0),
-                    SizeFlagsVertical = SizeFlags.ExpandFill,
-                };
-                CardRowFactory.StyleCountLabel(countLabel, _settings?.CardCountFontSize ?? 28);
-                labelRow.AddChild(countLabel);
-
-                var nameLabel = new Label
-                {
-                    SizeFlagsHorizontal = SizeFlags.ExpandFill,
-                    SizeFlagsVertical = SizeFlags.ExpandFill,
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                CardRowFactory.StyleNameLabel(nameLabel, card, _settings);
-                labelRow.AddChild(nameLabel);
-
-                float badgeCursorRight = CardRowFactory.AddBadges(clipContainer, card, cardImageWidth, cardHeight, "CardListPanel");
-                float reservedForBadges = (cardImageWidth - 4) - badgeCursorRight;
-                if (reservedForBadges > 0)
-                {
-                    nameLabel.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
-                    nameLabel.CustomMinimumSize = new Vector2(cardImageWidth - reservedForBadges - cardHeight, 0);
-                    nameLabel.ClipText = true;
-                }
-
-                // 효과 씬이 위에 그려지지 않도록 텍스트를 맨 위로 올린다.
-                if (CardRowFactory.AddAfflictionEffect(clipContainer, card, "CardListPanel"))
-                    clipContainer.MoveChild(labelRow, clipContainer.GetChildCount() - 1);
-
-                cardRowContainer.AddChild(clipContainer);
 
                 var view = new RowView
                 {
-                    Root = cardRowContainer,
-                    ClipContainer = clipContainer,
-                    CountLabel = countLabel,
+                    Root = parts.Root,
+                    ClipContainer = parts.Clip,
+                    CountLabel = parts.CountLabel,
+                    Parts = parts,
                     CostHash = GetCostHash(card)
                 };
                 AttachCostContainers(view, card);
+                ApplyRowFade(view);
 
-                CardRowFactory.SetMouseIgnoreRecursiveExceptHover(cardRowContainer);
+                CardRowFactory.SetMouseIgnoreRecursiveExceptHover(parts.Root);
                 return view;
             }
             catch (Exception ex)
@@ -696,6 +619,27 @@ namespace sts2decktracker
                 GD.PrintErr($"[CardListPanel] Error building card row: {ex.Message}");
                 return BuildFallbackRow(card);
             }
+        }
+
+        private void ApplyRowFade(RowView row)
+        {
+            float alpha = _fader.Current;
+            if (row.Parts != null)
+                CardRowFactory.ApplyRowAlpha(row.Parts, alpha);
+            else if (GodotObject.IsInstanceValid(row.Root))
+                row.Root.Modulate = new Color(1, 1, 1, alpha);
+
+            var color = new Color(1, 1, 1, alpha);
+            if (row.EnergyCostContainer != null && GodotObject.IsInstanceValid(row.EnergyCostContainer))
+                row.EnergyCostContainer.Modulate = color;
+            if (row.StarCostContainer != null && GodotObject.IsInstanceValid(row.StarCostContainer))
+                row.StarCostContainer.Modulate = color;
+        }
+
+        private void ApplyFadeToAllRows()
+        {
+            foreach (var row in _rowsByKey.Values)
+                ApplyRowFade(row);
         }
 
         private void AttachCostContainers(RowView row, CardModel card)
@@ -715,6 +659,7 @@ namespace sts2decktracker
             FreeCostContainer(row, ref row.StarCostContainer);
             AttachCostContainers(row, card);
             CardRowFactory.SetMouseIgnoreRecursiveExceptHover(row.Root);
+            ApplyRowFade(row);
         }
 
         private static void FreeCostContainer(RowView row, ref Control container)

@@ -19,6 +19,9 @@ namespace sts2decktracker
         private HBoxContainer _cardRow;
         private CardListPanel _drawPilePanel;
 
+        // 알파를 레이어별로 걸기 위한 현재 행의 핸들 (CardRowFactory.ApplyRowAlpha 참고).
+        private Control _rowArt, _rowText, _rowEnergy, _rowStar;
+
         public override bool _HasPoint(Vector2 point)
         {
             return false;
@@ -28,9 +31,10 @@ namespace sts2decktracker
         {
             _settings = settings;
             _fader.Configure(settings);
-            Modulate = new Color(1, 1, 1, _fader.Current);
             if (_currentPile != null)
                 Refresh();
+            else
+                ApplyFade();
         }
 
         public void SetDrawPilePanel(CardListPanel panel)
@@ -134,9 +138,10 @@ namespace sts2decktracker
             };
 
             var portrait = topCard.Portrait;
+            TextureRect art = null;
             if (portrait != null)
             {
-                clipContainer.AddChild(new TextureRect
+                art = new TextureRect
                 {
                     Texture = portrait,
                     Position = new Vector2(0, -portrait.GetHeight() / 4),
@@ -144,11 +149,14 @@ namespace sts2decktracker
                     ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
                     StretchMode = TextureRect.StretchModeEnum.KeepAspect,
                     MouseFilter = Control.MouseFilterEnum.Ignore
-                });
+                };
+                CardRowFactory.ApplyRowBackground(art, _settings);
+                clipContainer.AddChild(art);
             }
 
-            CardRowFactory.AddBadges(clipContainer, topCard, cardImageWidth, cardHeight, "TopCardPanel");
-            CardRowFactory.AddAfflictionEffect(clipContainer, topCard, "TopCardPanel");
+            var textLayer = CardRowFactory.AddTextLayer(clipContainer);
+            CardRowFactory.AddBadges(textLayer, topCard, cardImageWidth, cardHeight, "TopCardPanel");
+            CardRowFactory.AddAfflictionEffect(textLayer, topCard, "TopCardPanel");
 
             int countFontSize = _settings?.CardCountFontSize ?? 28;
             var nameLabel = new Label
@@ -158,7 +166,7 @@ namespace sts2decktracker
                 Size = new Vector2(cardImageWidth, cardHeight)
             };
             CardRowFactory.StyleNameLabel(nameLabel, topCard, _settings);
-            clipContainer.AddChild(nameLabel);
+            textLayer.AddChild(nameLabel);
 
             _cardRow.AddChild(clipContainer);
 
@@ -167,7 +175,30 @@ namespace sts2decktracker
 
             var star = CardRowFactory.BuildStarCostContainer(topCard, _settings);
             if (star != null) _cardRow.AddChild(star);
+
+            _rowArt = art;
+            _rowText = textLayer;
+            _rowEnergy = energy;
+            _rowStar = star;
+            ApplyFade();
         }
+
+        // 패널 전체 Modulate 대신 헤더와 행 레이어에 각각 알파를 건다 (배경판은 유휴 알파 하한을 가짐).
+        private void ApplyFade()
+        {
+            float alpha = _fader.Current;
+            var color = new Color(1, 1, 1, alpha);
+            if (_headerLabel != null && IsInstanceValid(_headerLabel))
+                _headerLabel.Modulate = color;
+
+            CardRowFactory.ApplyRowAlpha(Valid(_rowArt), Valid(_rowText), alpha);
+            var energy = Valid(_rowEnergy);
+            if (energy != null) energy.Modulate = color;
+            var star = Valid(_rowStar);
+            if (star != null) star.Modulate = color;
+        }
+
+        private static Control Valid(Control c) => c != null && IsInstanceValid(c) ? c : null;
 
         public override void _Process(double delta)
         {
@@ -175,7 +206,7 @@ namespace sts2decktracker
                 GlobalPosition = _drawPilePanel.GlobalPosition + new Vector2(_drawPilePanel.Size.X + 4, 0);
 
             if (_fader.Step(delta))
-                Modulate = new Color(1, 1, 1, _fader.Current);
+                ApplyFade();
 
             if (CombatManager.Instance == null || !CombatManager.Instance.IsInProgress)
             {

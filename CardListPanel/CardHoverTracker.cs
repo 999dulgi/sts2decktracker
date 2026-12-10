@@ -7,7 +7,6 @@ using MegaCrit.Sts2.Core.Nodes.HoverTips;
 
 namespace sts2decktracker
 {
-    // 카드 행의 clip 컨트롤 위에 마우스가 올라갔는지 직접 판정해 툴팁을 띄운다.
     internal sealed class CardHoverTracker
     {
         private readonly List<(CardModel card, Control clip, List<IHoverTip> tips)> _entries = new();

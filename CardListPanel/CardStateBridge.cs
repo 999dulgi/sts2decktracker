@@ -120,6 +120,13 @@ namespace sts2decktracker
         public static void Postfix(CardModel __instance) => CardStateBridge.Raise(__instance);
     }
 
+    // 에온글래스의 시듦(Wither)은 UpgradeInternal을 거치지 않고 FakeUpgrade()로 FakeUpgradeLevel만 올린다.
+    [HarmonyPatch(typeof(MegaCrit.Sts2.Core.Models.Cards.Wither), nameof(MegaCrit.Sts2.Core.Models.Cards.Wither.FakeUpgrade))]
+    internal static class WitherFakeUpgradePatch
+    {
+        public static void Postfix(CardModel __instance) => CardStateBridge.Raise(__instance);
+    }
+
     [HarmonyPatch(typeof(CardModel), nameof(CardModel.DowngradeInternal))]
     internal static class DowngradeInternalPatch
     {

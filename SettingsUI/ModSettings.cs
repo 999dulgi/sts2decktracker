@@ -88,6 +88,45 @@ namespace sts2decktracker
 			set => CardSortModeInt = (int)value;
 		}
 
+		// 자동 크기(카드 높이 기반) 대비 배율(%). 100이면 기존과 동일.
+		[JsonPropertyName("nameFontPercent")]
+		public int NameFontPercent { get; set; } = 100;
+
+		[JsonPropertyName("countFontPercent")]
+		public int CountFontPercent { get; set; } = 100;
+
+		[JsonPropertyName("costFontPercent")]
+		public int CostFontPercent { get; set; } = 100;
+
+		[JsonPropertyName("rowBackgroundEnabled")]
+		public bool RowBackgroundEnabled { get; set; } = true;
+
+		[JsonPropertyName("rowBackgroundColor")]
+		public string RowBackgroundColorHex { get; set; } = DefaultRowBackgroundColorHex;
+
+		// 배경이 가장 진한 왼쪽 구간의 불투명도 (0~1).
+		[JsonPropertyName("rowBackgroundOpacity")]
+		public float RowBackgroundOpacity { get; set; } = 0.85f;
+
+		// 행 너비 중 단색 배경이 유지되는 비율 (0~100). 이 지점부터 오른쪽 끝까지 페이드되며 카드 아트가 드러난다.
+		[JsonPropertyName("rowBackgroundSolidPercent")]
+		public int RowBackgroundSolidPercent { get; set; } = 55;
+
+		// 단색 구간 뒤에서 배경이 투명해지기까지의 페이드 구간 너비 (행 너비 대비 %, 0이면 경계가 딱딱하다).
+		[JsonPropertyName("rowBackgroundFadePercent")]
+		public int RowBackgroundFadePercent { get; set; } = 45;
+
+		[JsonIgnore]
+		public Color RowBackgroundColor
+		{
+			get => !string.IsNullOrEmpty(RowBackgroundColorHex) && Color.HtmlIsValid(RowBackgroundColorHex)
+				? Color.FromHtml(RowBackgroundColorHex)
+				: Color.FromHtml(DefaultRowBackgroundColorHex);
+			set => RowBackgroundColorHex = value.ToHtml(false);
+		}
+
+		private const string DefaultRowBackgroundColorHex = "#0F0F14";
+
 		[JsonPropertyName("scrollable")]
 		public bool Scrollable { get; set; } = false;
 
@@ -102,10 +141,50 @@ namespace sts2decktracker
 		public int PanelWidth => CardWidth + 20;
 		public int PanelHeight => (CardHeight + 3) * 14 + 17;
 		public int CardImageWidth => CardWidth - CostIconSize * 2;
-		public int CardCountFontSize => CardHeight - 4;
-		public int CardNameFontSize => CardHeight - 8;
-		public int EnergyCostFontSize => CardHeight - 8;
+		public int CardCountFontSize => ScaleFont(CardHeight - 4, CountFontPercent);
+		public int CardNameFontSize => ScaleFont(CardHeight - 8, NameFontPercent);
+		public int EnergyCostFontSize => ScaleFont(CardHeight - 8, CostFontPercent);
 		public int CostIconSize => CardHeight;
+
+		private static int ScaleFont(int autoSize, int percent)
+			=> Math.Max(6, (int)Math.Round(autoSize * Math.Clamp(percent, 25, 400) / 100.0));
+
+		public ModSettings Clone() => (ModSettings)MemberwiseClone();
+
+		// 카드 외형 설정창이 편집하는 항목만 복사한다.
+		public void CopyAppearanceFrom(ModSettings o)
+		{
+			CardWidthInt = o.CardWidthInt;
+			CardHeightInt = o.CardHeightInt;
+			NameFontPercent = o.NameFontPercent;
+			CountFontPercent = o.CountFontPercent;
+			CostFontPercent = o.CostFontPercent;
+			CardColorModeInt = o.CardColorModeInt;
+			RowBackgroundEnabled = o.RowBackgroundEnabled;
+			RowBackgroundColorHex = o.RowBackgroundColorHex;
+			RowBackgroundOpacity = o.RowBackgroundOpacity;
+			RowBackgroundSolidPercent = o.RowBackgroundSolidPercent;
+			RowBackgroundFadePercent = o.RowBackgroundFadePercent;
+			IdleOpacity = o.IdleOpacity;
+			ActiveOpacity = o.ActiveOpacity;
+		}
+
+		public void ResetAppearanceToDefaults()
+		{
+			CardWidthInt = 280;
+			CardHeightInt = 36;
+			NameFontPercent = 100;
+			CountFontPercent = 100;
+			CostFontPercent = 100;
+			CardColorMode = CardColorMode.Full;
+			RowBackgroundEnabled = true;
+			RowBackgroundColorHex = DefaultRowBackgroundColorHex;
+			RowBackgroundOpacity = 0.85f;
+			RowBackgroundSolidPercent = 55;
+			RowBackgroundFadePercent = 45;
+			IdleOpacity = 0.3f;
+			ActiveOpacity = 1.0f;
+		}
 
 		private static readonly string ConfigPath = Path.Combine(
 			Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "",
@@ -149,6 +228,14 @@ namespace sts2decktracker
 					rememberCustomPosition = RememberCustomPosition,
 					cardColorMode = CardColorModeInt,
 					cardSortMode = CardSortModeInt,
+					nameFontPercent = NameFontPercent,
+					countFontPercent = CountFontPercent,
+					costFontPercent = CostFontPercent,
+					rowBackgroundEnabled = RowBackgroundEnabled,
+					rowBackgroundColor = RowBackgroundColorHex,
+					rowBackgroundOpacity = RowBackgroundOpacity,
+					rowBackgroundSolidPercent = RowBackgroundSolidPercent,
+					rowBackgroundFadePercent = RowBackgroundFadePercent,
 					scrollable = Scrollable,
 					scrollableAutoHeight = ScrollableAutoHeight,
 					scrollableHeight = ScrollableHeight,
@@ -174,16 +261,12 @@ namespace sts2decktracker
 			DrawPileY = 140;
 			DiscardPileX = 1670;
 			DiscardPileY = 140;
-			CardWidthInt = 280;
-			CardHeightInt = 36;
-			IdleOpacity = 0.3f;
-			ActiveOpacity = 1.0f;
+			ResetAppearanceToDefaults();
 			IdleDelaySeconds = 1.0f;
 			IntentTransparency = false;
 			ShowCardTooltip = true;
 			Draggable = false;
 			RememberCustomPosition = false;
-			CardColorMode = CardColorMode.Full;
 			CardSortMode = CardSortMode.Random;
 			Scrollable = false;
 			ScrollableAutoHeight = true;

@@ -1,6 +1,7 @@
 using Godot;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
@@ -8,21 +9,17 @@ using MegaCrit.Sts2.Core.Models;
 
 namespace sts2decktracker
 {
-    // Draw/Discard 파일 하나를 지켜보며 "지금 어떤 카드가 몇 장 있는지"를 계속 최신으로 유지하는
-    // 감지 전담 클래스. Godot 노드 트리나 행(row) UI에는 관여하지 않는다. CardListPanel이 이 클래스를
-    // 소유하고, 아래 콜백들을 구독해서 실제 UI(행 생성/갱신/삭제)를 처리한다.
+    // Draw/Discard 파일을 지켜보는 감지 클래스
     public sealed class CardPileWatcher
     {
         public PileType PileType { get; set; } = PileType.Draw;
 
-        // 카드 표시 순서/카운트. 초기 정렬·셔플은 CardListPanel(UpdateCardList)이 담당하고,
-        // 이후 증분 갱신(OnCardAdded/OnCardRemoved)은 이 클래스가 담당한다.
         public List<(CardModel card, int count)> ShuffledOrder { get; set; }
         public CardPile CurrentPile { get; private set; }
 
-        // 파일 전체를 다시 그려야 할 때(파일 전환 또는 증분 갱신을 놓친 dirty 상태) 호출된다.
+        // 파일 전체를 다시 그려야 할 때 호출
         public Action PileNeedsFullRebuild;
-        // 기존 그룹의 카운트가 바뀌었을 때 (key, card, newCount). card는 그룹 대표 카드 인스턴스.
+        // 기존 그룹의 카운트가 바뀌었을 때 (key, card, newCount) 호출, card는 그룹 대표 카드 인스턴스
         public Action<string, CardModel, int> GroupCountChanged;
         // 새 그룹이 카운트 1로 생겼을 때 (key, card)
         public Action<string, CardModel> GroupCreated;
@@ -32,10 +29,22 @@ namespace sts2decktracker
         public Action<string> GroupRemoved;
 
         private readonly HashSet<CardModel> _pileCardSet = new();
-        // GroupKey(card) 결과를 카드별로 캐싱한다. 카드 자체 상태 변화는 그 카드 캐시만 지우고,
-        // 코스트/키워드 계산에 쓰이는 훅 자체가 바뀔 수 있는 이벤트는 캐시 전체를 지운다.
+        // GroupKey(card) 결과를 카드별로 캐싱
         private readonly Dictionary<CardModel, string> _groupKeyCache = new();
         private bool _pileDirty = false;
+
+        // [PERF] 계측: 전체 재구성이 왜 일어났는지 이유별로 센다. 진단이 끝나면 지울 것.
+        private readonly Dictionary<string, int> _dirtyReasons = new();
+        private readonly Dictionary<string, int> _dirtyReasonsTotal = new();
+        public string LastRebuildReasons { get; private set; } = "";
+        public string TotalRebuildReasons => string.Join(", ", _dirtyReasonsTotal.Select(kv => $"{kv.Key}={kv.Value}"));
+
+        private void MarkDirty(string reason)
+        {
+            _pileDirty = true;
+            _dirtyReasons[reason] = _dirtyReasons.GetValueOrDefault(reason) + 1;
+            _dirtyReasonsTotal[reason] = _dirtyReasonsTotal.GetValueOrDefault(reason) + 1;
+        }
         private bool _combatStartLogged = false;
         private MegaCrit.Sts2.Core.Entities.Players.Player _currentPlayer = null;
         private MegaCrit.Sts2.Core.Entities.Creatures.Creature _subscribedCreature = null;
@@ -61,7 +70,7 @@ namespace sts2decktracker
             UnsubscribeEnergyEvents();
         }
 
-        // 증분 경로(OnCardAdded/OnCardRemoved)가 놓친 게 있어도 여기서 파일 실제 내용과 다시 맞춘다.
+        // OnCardAdded/OnCardRemoved가 놓친 게 있어도 여기서 파일 실제 내용과 맞춤(ContentsChanged 발생 시)
         public void ResyncTrackedCards(CardPile pile)
         {
             _pileCardSet.Clear();
@@ -79,11 +88,9 @@ namespace sts2decktracker
             return key;
         }
 
-        // CardListPanel._Process에서 매 프레임 호출. 전투 진행 여부/현재 플레이어/파일을 판별해
-        // CurrentPile을 최신 상태로 유지하고, 파일 전환이나 증분 갱신 누락(dirty)이 있으면
-        // PileNeedsFullRebuild를 호출해 CardListPanel이 다시 그리도록 알린다.
-        // 반환값이 false면 이번 프레임에는 파일을 확정하지 못한 것이므로(전투 아님/플레이어 미해결 등)
-        // 호출부는 그 이후의 파일 관련 로직(투명도 등)을 건너뛰어야 한다.
+        // CardListPanel._Process에서 매 프레임 호출
+        // 파일 전환이나 갱신 누락(dirty)이 있으면 PileNeedsFullRebuild를 호출해 CardListPanel이 전체 재구성
+        // 반환값이 false면 이번 프레임에는 파일을 확정하지 못한 것이므로 그 이후의 파일 관련 로직을 건너뜀
         public bool Tick()
         {
             if (CombatManager.Instance == null || !CombatManager.Instance.IsInProgress)
@@ -155,6 +162,8 @@ namespace sts2decktracker
             else if (CurrentPile != null && _pileDirty)
             {
                 _pileDirty = false;
+                LastRebuildReasons = string.Join(", ", _dirtyReasons.Select(kv => $"{kv.Key}={kv.Value}"));
+                _dirtyReasons.Clear();
                 if (PileType == PileType.Draw)
                     TopCardTracker.PruneCards(CurrentPile);
                 PileNeedsFullRebuild?.Invoke();
@@ -163,35 +172,29 @@ namespace sts2decktracker
             return true;
         }
 
-        // CardStateBridge는 전역으로 발동하므로 _pileCardSet으로 걸러서, 이 파일에 속한 카드가
-        // 바뀔 때만 dirty를 세운다.
         private void OnCardStateChanged(CardModel card)
         {
             _groupKeyCache.Remove(card);
-            if (_pileCardSet.Contains(card))
-                _pileDirty = true;
+
+            if (_pileCardSet.Contains(card) || (CurrentPile != null && card.Pile == CurrentPile))
+                MarkDirty("CardStateChanged");
         }
 
-        // 0.110.0부터 셔플처럼 배치로 카드를 옮길 때 파일에서 빠지는 쪽은 RemoveInternal(silent:true)로
-        // 처리되어 CardRemoved가 발생하지 않고 ContentsChanged만 수동으로 발생한다. 그래서 CardAdded/
-        // CardRemoved만으로는 이 케이스를 놓친다. 다만 ContentsChanged는 정상적인 개별 추가/제거에서도
-        // CardAdded/CardRemoved와 항상 같이 발생하므로, 그런 경우엔 이미 _pileCardSet이 최신 상태라
-        // 카운트가 일치해 아래 조건에 안 걸리고 기존 증분 갱신 경로가 그대로 유지된다.
+        // 파일 전체를 다시 그려야 할 때 호출
         private void OnPileContentsChanged()
         {
             if (CurrentPile != null && CurrentPile.Cards.Count != _pileCardSet.Count)
-                _pileDirty = true;
+                MarkDirty("ContentsChanged");
         }
 
-        // 카드 한 장의 추가/제거를 그 카드가 속한 그룹의 카운트만 증감시키는 증분 방식으로 처리한다.
-        // ShuffledOrder는 그룹 수만큼만 순회한다.
+        // 카드 한 장의 추가/제거를 그 카드가 속한 그룹의 카운트만 증감시키는 방식으로 처리
         private void OnCardAdded(CardModel card)
         {
             _pileCardSet.Add(card);
 
             if (CurrentPile == null || ShuffledOrder == null || ShuffledOrder.Count == 0)
             {
-                _pileDirty = true;
+                MarkDirty("AddNoOrder");
                 return;
             }
 
@@ -220,7 +223,7 @@ namespace sts2decktracker
 
             if (CurrentPile == null || ShuffledOrder == null || ShuffledOrder.Count == 0)
             {
-                _pileDirty = true;
+                MarkDirty("RemoveNoOrder");
                 return;
             }
 
@@ -228,19 +231,14 @@ namespace sts2decktracker
             int idx = FindShuffledOrderIndex(key);
             if (idx < 0)
             {
-                // 증분 상태가 실제 파일과 어긋난 경우를 대비한 안전망 — 전체 재계산으로 복구.
-                _pileDirty = true;
+                MarkDirty("RemoveKeyMissing");
                 return;
             }
 
             var (existingCard, count) = ShuffledOrder[idx];
             if (count <= 1)
             {
-                // 자리를 완전히 지우지 않고 카운트 0인 "좀비"로 남긴다. UpdateCardList(전체 재구성)의
-                // 병합 로직과 동일한 방식으로, 같은 카드가 상태 변화(클론 등)로 잠깐 빠졌다가 다시
-                // 들어와도 원래 위치를 유지하게 하기 위함이다. 자리를 지워버리면 idx<0이 되어
-                // OnCardAdded가 새 그룹으로 취급해 리스트 맨 뒤에 추가하므로, 카드를 넣을 때마다
-                // 순서가 흔들려 보이는 원인이 된다.
+                // 원래 위치를 유지하기 위해 자리를 완전히 지우지 않고 카운트 0으로 남김
                 ShuffledOrder[idx] = (existingCard, 0);
                 GroupRemoved?.Invoke(key);
             }
@@ -260,9 +258,7 @@ namespace sts2decktracker
             return -1;
         }
 
-        // key를 가진 그룹이 화면에 보이는 행들 중 몇 번째 위치에 있어야 하는지 계산한다(count==0인
-        // 좀비 항목은 세지 않음). 좀비에서 부활한 행을 리스트 끝이 아니라 원래 자리에 다시 넣기 위해
-        // CardListPanel이 사용한다.
+        // key를 가진 그룹이 화면에 보이는 행들 중 몇 번째 위치에 있어야 하는지 계산
         public int VisibleIndexOf(string key)
         {
             int index = 0;
@@ -298,7 +294,7 @@ namespace sts2decktracker
             _subscribedCreature = null;
         }
 
-        // 코스트/키워드 계산 훅을 오버라이드하는 파워일 때만 캐시 전체를 지운다.
+        // 코스트/키워드 계산 훅을 오버라이드하는 파워일 때만 캐시 전체를 삭제
         private void OnCreaturePowerApplied(PowerModel power) => MaybeInvalidateGroupKeyCache(power);
         private void OnCreaturePowerIncreased(PowerModel power, int change, bool silent) => MaybeInvalidateGroupKeyCache(power);
         private void OnCreaturePowerDecreased(PowerModel power, bool silent) => MaybeInvalidateGroupKeyCache(power);
@@ -329,13 +325,12 @@ namespace sts2decktracker
         {
             bool affects = PowerAffectsGroupKey(power);
             if (!affects)
-                return; // 바리케이드처럼 코스트/키워드와 무관한 파워는 캐시를 건드릴 필요가 없다.
+                return; // 이 파워는 카드 코스트/키워드 계산에 영향을 주지 않으므로 캐시를 지울 필요 없음
             _groupKeyCache.Clear();
-            _pileDirty = true;
+            MarkDirty("PowerInvalidate");
         }
 
-        // CardCostHelper.GetEnergyCostColor는 파일 종류와 무관하게 현재 Energy/Stars 자원량과 코스트를
-        // 비교해 "자원 부족(빨강)" 색을 결정한다. 카드/파워 이벤트로는 안 잡히므로 자원 변화 자체를 구독한다.
+        // 카드의 원래 상태(코스트, 키워드)와 현재 상태 비교
         private void SubscribeEnergyEvents(MegaCrit.Sts2.Core.Entities.Players.PlayerCombatState combatState)
         {
             if (combatState == null || _subscribedCombatState == combatState) return;
@@ -353,15 +348,14 @@ namespace sts2decktracker
             _subscribedCombatState = null;
         }
 
-        private void OnResourceChanged(int newValue, int oldValue) => _pileDirty = true;
+        private void OnResourceChanged(int newValue, int oldValue) => MarkDirty("Resource");
 
         private const string RetainIconPath = "res://images/powers/retain_hand_power.png";
         private const string SlyIconPath = "res://images/packed/combat_ui/discard_pile.png";
         private const string EtherealIconPath = "res://images/powers/slippery_power.png";
         private const string ReplayIconPath = "res://images/packed/modifiers/binary.png";
 
-        // 전투 중 후천적으로 얻은 키워드(다른 모델이 임시로 부여했거나 단발성 Retain/Sly)가 있는지.
-        // 인챈트/카드 자체 효과로 붙은 키워드는 여기 포함 안 됨 (그건 이미 인챈트 아이콘으로 표시됨).
+        // 전투 중 후천적으로 얻은 키워드가 있는지 확인, 인챈트/카드 자체 효과로 붙은 키워드는 여기 포함 안 됨
         internal static bool HasTemporaryKeyword(CardModel card) => GetTemporaryKeywordIconPath(card) != null;
 
         // 어떤 키워드가 원인인지에 따라 다른 아이콘 경로를 반환. 여러 개가 겹치면 보존 > 교활 > 휘발성 > 재사용 순.
@@ -370,6 +364,9 @@ namespace sts2decktracker
             // card.Keywords는 호출마다 파워/유물 훅을 전부 순회하는 무거운 연산이라 한 번만 계산해서 재사용한다.
             var local = card.GetKeywordsWithSources(KeywordSources.Local);
             var all = card.Keywords;
+
+            if (card.BaseReplayCount > 0)
+                return ReplayIconPath;
 
             bool grantedByEffect(CardKeyword kw) =>
                 (all.Contains(kw) && !local.Contains(kw))                       // Global (파워 등이 전투 중 임시 부여)
@@ -387,11 +384,7 @@ namespace sts2decktracker
 
             if (grantedByEffect(CardKeyword.Ethereal))
                 return EtherealIconPath;
-
-            // Keyword가 아닌 별도 시스템(BaseReplayCount)이지만 같은 부류: Transfigure/SoldiersStew가
-            // 전투 중에만 ++로 부여하고, 카드 자체 설계로 처음부터 갖고 있는 카드는 없음.
-            if (card.BaseReplayCount > 0)
-                return ReplayIconPath;
+            
 
             return null;
         }

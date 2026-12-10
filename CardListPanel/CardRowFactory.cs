@@ -40,6 +40,183 @@ namespace sts2decktracker
                 SetMouseIgnoreRecursiveExceptHover(child);
         }
 
+        // 배경판은 별도 레이어가 아니라 카드 아트 셰이더 안에서 아트와 한 번에 합성한다.
+        // 아트 위에 반투명 판을 따로 깔면 Modulate 알파가 레이어마다 곱해져서 유휴 상태에서 아트가 판 뒤로 비친다.
+        // 셰이더에서는 mix(아트, 판색, 그라디언트)를 먼저 계산하고 그 결과 전체에 알파(Modulate)가 걸린다.
+        private const string RowArtShaderCode = @"
+shader_type canvas_item;
+
+uniform vec4 plate_color;
+uniform float plate_opacity = 0.85;
+uniform float solid = 0.55;
+uniform float fade = 0.45;
+uniform float row_width = 200.0;
+
+varying float vx;
+
+void vertex() {
+	vx = VERTEX.x;
+}
+
+void fragment() {
+	float t = clamp(vx / row_width, 0.0, 1.0);
+	float g = 1.0 - clamp((t - solid) / max(fade, 0.001), 0.0, 1.0);
+	float p = plate_opacity * g;
+	vec4 c = COLOR;
+	c.rgb = mix(c.rgb, plate_color.rgb, p);
+	COLOR = c;
+}
+";
+
+        private static Shader _rowArtShader;
+        private static ShaderMaterial _rowArtMaterial;
+        private static string _rowArtMaterialKey;
+
+        // 모든 행이 공유하는 머티리얼. 설정이 바뀔 때만 다시 만든다. (알파는 행의 Modulate로 전달된다.)
+        private static ShaderMaterial GetRowArtMaterial(ModSettings settings)
+        {
+            var color = settings.RowBackgroundColor;
+            float opacity = Mathf.Clamp(settings.RowBackgroundOpacity, 0f, 1f);
+            float solid = Mathf.Clamp(settings.RowBackgroundSolidPercent / 100f, 0f, 0.999f);
+            float fade = Mathf.Clamp(settings.RowBackgroundFadePercent / 100f, 0f, 1f);
+            int width = settings.CardImageWidth;
+
+            string key = $"{color.ToHtml(false)}|{opacity:F3}|{solid:F3}|{fade:F3}|{width}";
+            if (_rowArtMaterial != null && GodotObject.IsInstanceValid(_rowArtMaterial) && key == _rowArtMaterialKey)
+                return _rowArtMaterial;
+
+            if (_rowArtShader == null || !GodotObject.IsInstanceValid(_rowArtShader))
+                _rowArtShader = new Shader { Code = RowArtShaderCode };
+
+            var material = new ShaderMaterial { Shader = _rowArtShader };
+            material.SetShaderParameter("plate_color", color);
+            material.SetShaderParameter("plate_opacity", opacity);
+            material.SetShaderParameter("solid", solid);
+            material.SetShaderParameter("fade", fade);
+            material.SetShaderParameter("row_width", (float)width);
+            _rowArtMaterial = material;
+            _rowArtMaterialKey = key;
+            return material;
+        }
+
+        // 배경이 켜져 있으면 아트에 배경 합성 셰이더를 붙인다.
+        public static void ApplyRowBackground(TextureRect art, ModSettings settings)
+        {
+            if (art == null || settings == null || !settings.RowBackgroundEnabled) return;
+            art.Material = GetRowArtMaterial(settings);
+        }
+
+        // 행은 [아트(+배경 합성)] < [텍스트 레이어] 순으로 쌓인다. 알파는 레이어마다 직접 건다 (ApplyRowAlpha).
+        internal sealed class CardRowParts
+        {
+            public HBoxContainer Root;
+            public Control Clip;
+            public Label CountLabel;
+            public Control Art;
+            public Control Text;
+        }
+
+        // 아트 위에 텍스트/배지/효과가 들어갈 레이어를 만들어 반환한다.
+        public static Control AddTextLayer(Control clip)
+        {
+            var text = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
+            text.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            clip.AddChild(text);
+            return text;
+        }
+
+        // alpha는 OpacityFader의 현재 값. 아트의 Modulate 알파는 셰이더가 읽어 배경 합성 결과 전체에 적용한다.
+        public static void ApplyRowAlpha(Control art, Control text, float alpha)
+        {
+            var color = new Color(1, 1, 1, alpha);
+            if (art != null) art.Modulate = color;
+            if (text != null) text.Modulate = color;
+        }
+
+        public static void ApplyRowAlpha(CardRowParts parts, float alpha)
+            => ApplyRowAlpha(parts.Art, parts.Text, alpha);
+
+        // 카드 아트 + 배경 + 카운트/이름 + 배지가 들어간 행. 코스트 아이콘은 호출 측이 Root에 붙인다.
+        // 포트레이트가 없으면 null.
+        public static CardRowParts BuildRowCore(CardModel card, int count, ModSettings settings, string logTag)
+        {
+            var portrait = card.Portrait;
+            if (portrait == null) return null;
+
+            int cardHeight = settings?.CardHeight ?? 36;
+            int cardWidth = settings?.CardWidth ?? 280;
+            int cardImageWidth = settings?.CardImageWidth ?? 202;
+
+            var root = new HBoxContainer { CustomMinimumSize = new Vector2(cardWidth, cardHeight) };
+            root.AddThemeConstantOverride("separation", 2);
+
+            var clip = new Control
+            {
+                CustomMinimumSize = new Vector2(cardImageWidth, cardHeight),
+                Size = new Vector2(cardImageWidth, cardHeight),
+                ClipContents = true,
+                MouseFilter = Control.MouseFilterEnum.Ignore
+            };
+
+            var textureRect = new TextureRect
+            {
+                Texture = portrait,
+                ExpandMode = TextureRect.ExpandModeEnum.FitWidthProportional,
+                StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered,
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+            };
+            textureRect.SetAnchorsPreset(Control.LayoutPreset.FullRect, true);
+            // KeepAspectCovered는 주어진 사각형 안에서 중앙 정렬로 크롭하므로, 아래쪽 오프셋을 키워서
+            // 사각형을 아래로 늘리면 크롭 중심이 아래로 이동해 카드 아트의 더 위쪽이 보인다.
+            textureRect.OffsetBottom = portrait.GetHeight() * 0.4f;
+            ApplyRowBackground(textureRect, settings);
+            clip.AddChild(textureRect);
+
+            var textLayer = AddTextLayer(clip);
+
+            var labelRow = new HBoxContainer();
+            labelRow.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            labelRow.MouseFilter = Control.MouseFilterEnum.Ignore;
+            labelRow.AddThemeConstantOverride("separation", 0);
+            textLayer.AddChild(labelRow);
+
+            var countLabel = new Label
+            {
+                Text = count.ToString(),
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                CustomMinimumSize = new Vector2(cardHeight, 0),
+                SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+            };
+            StyleCountLabel(countLabel, settings?.CardCountFontSize ?? 28);
+            labelRow.AddChild(countLabel);
+
+            var nameLabel = new Label
+            {
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            StyleNameLabel(nameLabel, card, settings);
+            labelRow.AddChild(nameLabel);
+
+            float badgeCursorRight = AddBadges(textLayer, card, cardImageWidth, cardHeight, logTag);
+            float reservedForBadges = (cardImageWidth - 4) - badgeCursorRight;
+            if (reservedForBadges > 0)
+            {
+                nameLabel.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
+                nameLabel.CustomMinimumSize = new Vector2(cardImageWidth - reservedForBadges - cardHeight, 0);
+                nameLabel.ClipText = true;
+            }
+
+            // 효과 씬이 위에 그려지지 않도록 텍스트를 맨 위로 올린다.
+            if (AddAfflictionEffect(textLayer, card, logTag))
+                textLayer.MoveChild(labelRow, textLayer.GetChildCount() - 1);
+
+            root.AddChild(clip);
+            return new CardRowParts { Root = root, Clip = clip, CountLabel = countLabel, Art = textureRect, Text = textLayer };
+        }
+
         // 아웃라인(+선택적 그림자)이 있는 STS 스타일 라벨 공통 설정.
         public static void StyleOutlinedLabel(Label label, int fontSize, Color fontColor, Color outlineColor, bool shadow = true)
         {
@@ -75,37 +252,41 @@ namespace sts2decktracker
             float cursor = imageWidth - 4;
             int size = cardHeight - 6;
 
+            // 영구 뱃지(인챈트)와 일회성 뱃지(전투 중 임시 키워드)는 아이콘 경로와 틴트만 다르고 나머지는 같은 경로로 처리한다.
             if (card.Enchantment != null)
-            {
-                try
-                {
-                    string path = card.Enchantment.IntendedIconPath;
-                    var icon = string.IsNullOrEmpty(path) ? null : ResourceLoader.Load<Texture2D>(path);
-                    if (icon != null)
-                        cursor = AddBadge(clip, icon, cursor, size, new Color(1.5f, 1.3f, 1.8f, 1.0f));
-                }
-                catch (Exception ex)
-                {
-                    GD.PrintErr($"[{logTag}] Error adding enchantment icon: {ex.Message}");
-                }
-            }
+                cursor = TryAddBadge(clip, card.Enchantment.IntendedIconPath, cursor, size, EnchantmentTint, logTag, "enchantment");
 
-            string tempPath = CardPileWatcher.GetTemporaryKeywordIconPath(card);
-            if (tempPath != null)
+            string tempPath = null;
+            try
             {
-                try
-                {
-                    var icon = ResourceLoader.Exists(tempPath) ? ResourceLoader.Load<Texture2D>(tempPath) : null;
-                    if (icon != null)
-                        cursor = AddBadge(clip, icon, cursor, size, null);
-                }
-                catch (Exception ex)
-                {
-                    GD.PrintErr($"[{logTag}] Error adding temporary keyword icon: {ex.Message}");
-                }
+                tempPath = CardPileWatcher.GetTemporaryKeywordIconPath(card);
             }
+            catch (Exception ex)
+            {
+                // 전투 밖(설정 미리보기의 원본 카드 등)에서는 키워드 훅 조회가 실패할 수 있다.
+                GD.PrintErr($"[{logTag}] Error reading temporary keyword: {ex.Message}");
+            }
+            cursor = TryAddBadge(clip, tempPath, cursor, size, null, logTag, "temporary keyword");
 
             return cursor;
+        }
+
+        private static readonly Color EnchantmentTint = new(1.5f, 1.3f, 1.8f, 1.0f);
+
+        // 경로가 비었거나 리소스가 없으면 아무것도 추가하지 않고 cursor를 그대로 반환한다.
+        private static float TryAddBadge(Control clip, string path, float cursor, int size, Color? tint, string logTag, string kind)
+        {
+            if (string.IsNullOrEmpty(path)) return cursor;
+            try
+            {
+                var icon = ResourceLoader.Exists(path) ? ResourceLoader.Load<Texture2D>(path) : null;
+                return icon != null ? AddBadge(clip, icon, cursor, size, tint) : cursor;
+            }
+            catch (Exception ex)
+            {
+                GD.PrintErr($"[{logTag}] Error adding {kind} icon: {ex.Message}");
+                return cursor;
+            }
         }
 
         private static float AddBadge(Control clip, Texture2D icon, float cursor, int size, Color? tint)

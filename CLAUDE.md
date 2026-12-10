@@ -25,7 +25,7 @@ DeckTrackerCombatWonPatch.cs   # 전투 승리 시 패널 제거
 NGameReturnToMenuPatch.cs      # 메인 메뉴 복귀 처리
 CardListPanel/
   CardListPanel.cs             # 드로우/디스카드 파일 표시 패널 (핵심)
-  CardRowFactory.cs            # 두 패널 공용 행 UI 빌더 (라벨 스타일, 배지, 코스트 아이콘)
+  CardRowFactory.cs            # 행 UI 빌더 (BuildRowCore: 아트+배경+라벨+배지, 코스트 아이콘). 패널과 미리보기가 공유
   OpacityFader.cs              # idle/active 투명도 전환 공용 상태
   CardHoverTracker.cs          # 카드 호버 툴팁 판정
   MiniSettingsPanel.cs         # ⚙ 버튼 미니 설정 팝업
@@ -33,7 +33,9 @@ CardListPanel/
   TopCardTracker.cs            # 맨 위 카드 등록부 (HashSet)
 SettingsUI/
   ModSettings.cs               # 설정 모델 + JSON 직렬화 + UI 진입점
-  ModSettingsPanelNode.cs      # 인게임 설정 UI 노드
+  ModSettingsPanelNode.cs      # 인게임 설정 UI 노드 (동작 설정 위주)
+  CardAppearanceWindow.cs      # 카드 외형 설정 오버레이 + Strike 미리보기 (초안 복사본 편집, Apply 시 반영)
+  SettingsWidgets.cs           # 두 설정창 공용 행 빌더(슬라이더/체크박스/드롭다운/색/버튼)
   ArrowInputRow.cs             # 숫자 입력 위젯 (화살표 버튼 + TextEdit)
 ```
 
@@ -83,13 +85,19 @@ SettingsUI/
 | `drawPileX/Y` | int | 0, 140 | 드로우 파일 기본 위치 |
 | `discardPileX/Y` | int | 1670, 140 | 디스카드 파일 기본 위치 |
 | `cardSize` | int | 24 | 카드/텍스트 기본 크기 |
-| `idleOpacity` | float | 0.3 | 유휴 투명도 |
-| `activeOpacity` | float | 1.0 | 활성 투명도 |
+| `idleOpacity` | float | 0.3 | 유휴 투명도 (Card Appearance 창에서 편집) |
+| `activeOpacity` | float | 1.0 | 활성 투명도 (Card Appearance 창에서 편집, 미리보기에 적용) |
 | `idleDelaySeconds` | float | 1.0 | 유휴 전환 대기 시간 |
 | `draggable` | bool | false | 패널 드래그 가능 |
 | `showCardTooltip` | bool | false | 카드 툴팁 표시 |
 | `rememberCustomPosition` | bool | false | 게임 종료 후 위치 유지 |
 | `cardColorMode` | int | 2 | 카드 이름 색상 모드 (0=없음, 1=강화/인챈트만, 2=희귀도 포함) |
+| `nameFontPercent` / `countFontPercent` / `costFontPercent` | int | 100 | 자동 글자 크기(카드 높이 기반) 대비 배율(%) |
+| `rowBackgroundEnabled` | bool | true | 행 배경 그라디언트 사용 |
+| `rowBackgroundColor` | string | `#0F0F14` | 그라디언트 색 (`#RRGGBB`) |
+| `rowBackgroundOpacity` | float | 0.85 | 왼쪽 단색 구간 불투명도 |
+| `rowBackgroundSolidPercent` | int | 55 | 행 너비 중 단색 유지 비율(%) |
+| `rowBackgroundFadePercent` | int | 45 | 단색 구간 뒤 페이드아웃 구간 너비(%), 0이면 딱딱한 경계 |
 | `scrollable` | bool | false | 스크롤 활성화 |
 | `scrollableAutoHeight` | bool | true | 자동 높이 (750 - Y) |
 | `scrollableHeight` | int | 400 | 수동 스크롤 높이 |
@@ -101,6 +109,12 @@ SettingsUI/
 ## CardPileTopTrackPatch 동작 원리
 
 게임이 카드를 드로우 파일 **맨 위(Top)**에 추가하는 `CardPileCmd.Add` 명령을 가로채서 해당 카드를 `TopCardTracker`에 등록. `TopCardPanel`이 매 프레임 파일을 순회해 등록된 카드를 찾아 "▲ NEXT"로 표시. 카드가 드로우 파일에서 사라지면 `PruneCards`로 등록 해제.
+
+---
+
+## 투명도 적용 방식
+
+패널 컨테이너에 `Modulate` 알파를 걸지 않는다. Modulate는 자식마다 따로 곱해져서, 아트 위에 반투명 배경판 레이어를 깔면 유휴 알파에서 아트가 판 뒤로 비치기 때문이다. 배경 그라디언트는 별도 레이어가 아니라 **카드 아트의 셰이더**(`CardRowFactory.RowArtShaderCode`)에서 `mix(아트, 판색, 그라디언트)`로 먼저 합성하고, 그 결과 전체에 아트의 `Modulate` 알파가 걸린다 (`CanvasGroup` 없이 합성 효과를 내는 방식). 행은 `[아트(+배경 셰이더)] < [텍스트 레이어]`이고 알파는 `CardRowFactory.ApplyRowAlpha`가 두 레이어에 직접 건다. 머티리얼은 설정값 키로 캐시되어 모든 행이 공유한다. 새 행/코스트 컨테이너를 만들면 `ApplyRowFade`(CardListPanel) / `ApplyFade`(TopCardPanel)를 다시 호출해야 한다.
 
 ---
 
