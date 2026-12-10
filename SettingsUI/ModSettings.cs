@@ -98,7 +98,7 @@ namespace sts2decktracker
         public int CostFontPercent { get; set; } = 100;
 
         [JsonPropertyName("artOffsetPercent")]
-        public int ArtOffsetPercent { get; set; } = 40;
+        public int ArtOffsetPercent { get; set; } = 0;
 
         [JsonPropertyName("autoShrinkName")]
         public bool AutoShrinkName { get; set; } = true;
