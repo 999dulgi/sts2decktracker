@@ -4,14 +4,23 @@ using MegaCrit.Sts2.Core.Models;
 
 namespace sts2decktracker
 {
-    // CardModel의 상태 변화(강화/코스트/인챈트/디버프/키워드/단발 Retain·Sly)를 전역으로 감지해서
-    // 구독자(CardListPanel 등)에게 알리는 브릿지. 아래 Harmony 패치들이 상태를 바꾸는 CardModel
-    // 메서드에 걸려서 이 이벤트를 발동시킨다.
+    // CardModel의 상태 변화(강화/코스트/인챈트/디버프/키워드/단발 Retain·Sly)를 전역으로 감지해서 구독자(CardListPanel 등)에게 알리는 브릿지
     public static class CardStateBridge
     {
         public static event Action<CardModel> CardStateChanged;
 
         internal static void Raise(CardModel card) => CardStateChanged?.Invoke(card);
+
+        private static readonly System.Reflection.FieldInfo HasSingleTurnRetainField =
+            AccessTools.Field(typeof(CardModel), "_hasSingleTurnRetain");
+        private static readonly System.Reflection.FieldInfo HasSingleTurnSlyField =
+            AccessTools.Field(typeof(CardModel), "_hasSingleTurnSly");
+
+        internal static bool SingleTurnFlagsAvailable
+            => HasSingleTurnRetainField != null && HasSingleTurnSlyField != null;
+
+        internal static bool HasSingleTurnRetain(CardModel card) => (bool)HasSingleTurnRetainField.GetValue(card);
+        internal static bool HasSingleTurnSly(CardModel card) => (bool)HasSingleTurnSlyField.GetValue(card);
     }
 
     [HarmonyPatch(typeof(CardModel), nameof(CardModel.GiveSingleTurnRetain))]
@@ -26,20 +35,14 @@ namespace sts2decktracker
         public static void Postfix(CardModel __instance) => CardStateBridge.Raise(__instance);
     }
 
-    // 카드가 실제로 지울 상태(단발 Retain/Sly, 임시 스타 코스트, 로컬 코스트 수정자)를 갖고 있었을
-    // 때만 브로드캐스트한다. 훅을 순회하지 않는 값만 확인해서 저렴하게 판단한다.
+    // 카드가 실제로 지울 상태를 갖고 있었을 때만 브로드캐스트
     [HarmonyPatch(typeof(CardModel), nameof(CardModel.EndOfTurnCleanup))]
     internal static class EndOfTurnCleanupPatch
     {
-        private static readonly System.Reflection.FieldInfo HasSingleTurnRetainField =
-            AccessTools.Field(typeof(CardModel), "_hasSingleTurnRetain");
-        private static readonly System.Reflection.FieldInfo HasSingleTurnSlyField =
-            AccessTools.Field(typeof(CardModel), "_hasSingleTurnSly");
-
         public static void Prefix(CardModel __instance, out bool __state)
         {
-            bool hadSingleTurnFlag = (bool)HasSingleTurnRetainField.GetValue(__instance)
-                || (bool)HasSingleTurnSlyField.GetValue(__instance);
+            bool hadSingleTurnFlag = CardStateBridge.HasSingleTurnRetain(__instance)
+                || CardStateBridge.HasSingleTurnSly(__instance);
             bool hadTemporaryStarCost = __instance.TemporaryStarCost != null;
             bool hadEnergyModifiers = __instance.EnergyCost != null && __instance.EnergyCost.HasLocalModifiers;
             __state = hadSingleTurnFlag || hadTemporaryStarCost || hadEnergyModifiers;
@@ -70,8 +73,6 @@ namespace sts2decktracker
         public static void Postfix(CardModel __instance) => CardStateBridge.Raise(__instance);
     }
 
-    // 숨겨진 보석(HiddenGem) 등이 카드에 재사용(Replay) 횟수를 부여할 때 사용하는 setter.
-    // GetTemporaryKeywordIconPath가 BaseReplayCount를 GroupKey에 반영하므로 여기도 브로드캐스트가 필요하다.
     [HarmonyPatch(typeof(CardModel), "BaseReplayCount", MethodType.Setter)]
     internal static class BaseReplayCountSetterPatch
     {
@@ -120,7 +121,7 @@ namespace sts2decktracker
         public static void Postfix(CardModel __instance) => CardStateBridge.Raise(__instance);
     }
 
-    // 에온글래스의 시듦(Wither)은 UpgradeInternal을 거치지 않고 FakeUpgrade()로 FakeUpgradeLevel만 올린다.
+    // 에온글래스의 시듦(Wither)은 UpgradeInternal을 거치지 않고 FakeUpgrade()로 FakeUpgradeLevel만 올림
     [HarmonyPatch(typeof(MegaCrit.Sts2.Core.Models.Cards.Wither), nameof(MegaCrit.Sts2.Core.Models.Cards.Wither.FakeUpgrade))]
     internal static class WitherFakeUpgradePatch
     {

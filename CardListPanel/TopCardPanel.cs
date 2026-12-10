@@ -1,10 +1,8 @@
 using Godot;
 using System;
-using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Helpers;
-using MegaCrit.Sts2.Core.Context;
 
 namespace sts2decktracker
 {
@@ -19,7 +17,6 @@ namespace sts2decktracker
         private HBoxContainer _cardRow;
         private CardListPanel _drawPilePanel;
 
-        // 알파를 레이어별로 걸기 위한 현재 행의 핸들 (CardRowFactory.ApplyRowAlpha 참고).
         private Control _rowArt, _rowText, _rowEnergy, _rowStar;
 
         public override bool _HasPoint(Vector2 point)
@@ -114,7 +111,8 @@ namespace sts2decktracker
 
             try
             {
-                BuildTopCardRow(topCard);
+                if (!BuildTopCardRow(topCard))
+                    Visible = false;
             }
             catch (Exception ex)
             {
@@ -124,81 +122,35 @@ namespace sts2decktracker
             CardRowFactory.SetMouseIgnoreRecursive(this);
         }
 
-        private void BuildTopCardRow(CardModel topCard)
+        // 포트레이트가 없는 카드는 행을 만들지 못하므로 false (호출 측이 패널을 숨긴다).
+        private bool BuildTopCardRow(CardModel topCard)
         {
-            int cardHeight = _settings?.CardHeight ?? 32;
-            int cardImageWidth = _settings?.CardImageWidth ?? 175;
-
-            var clipContainer = new Control
-            {
-                CustomMinimumSize = new Vector2(cardImageWidth, cardHeight),
-                Size = new Vector2(cardImageWidth, cardHeight),
-                ClipContents = true,
-                MouseFilter = Control.MouseFilterEnum.Ignore
-            };
-
-            var portrait = topCard.Portrait;
-            TextureRect art = null;
-            if (portrait != null)
-            {
-                art = new TextureRect
-                {
-                    Texture = portrait,
-                    Position = new Vector2(0, -portrait.GetHeight() / 4),
-                    Size = new Vector2(cardImageWidth, portrait.GetHeight() * (float)cardImageWidth / portrait.GetWidth()),
-                    ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
-                    StretchMode = TextureRect.StretchModeEnum.KeepAspect,
-                    MouseFilter = Control.MouseFilterEnum.Ignore
-                };
-                CardRowFactory.ApplyRowBackground(art, _settings);
-                clipContainer.AddChild(art);
-            }
-
-            var textLayer = CardRowFactory.AddTextLayer(clipContainer);
-            CardRowFactory.AddBadges(textLayer, topCard, cardImageWidth, cardHeight, "TopCardPanel");
-            CardRowFactory.AddAfflictionEffect(textLayer, topCard, "TopCardPanel");
-
-            int countFontSize = _settings?.CardCountFontSize ?? 28;
-            var nameLabel = new Label
-            {
-                VerticalAlignment = VerticalAlignment.Center,
-                Position = new Vector2(countFontSize + 2, 0),
-                Size = new Vector2(cardImageWidth, cardHeight)
-            };
-            CardRowFactory.StyleNameLabel(nameLabel, topCard, _settings);
-            textLayer.AddChild(nameLabel);
-
-            _cardRow.AddChild(clipContainer);
+            var parts = CardRowFactory.BuildRowCore(topCard, 1, _settings, "TopCardPanel", showCount: false);
+            if (parts == null) return false;
 
             var energy = CardRowFactory.BuildEnergyCostContainer(topCard, _settings);
-            if (energy != null) _cardRow.AddChild(energy);
+            if (energy != null) parts.Root.AddChild(energy);
 
             var star = CardRowFactory.BuildStarCostContainer(topCard, _settings);
-            if (star != null) _cardRow.AddChild(star);
+            if (star != null) parts.Root.AddChild(star);
 
-            _rowArt = art;
-            _rowText = textLayer;
+            _cardRow.AddChild(parts.Root);
+
+            _rowArt = parts.Art;
+            _rowText = parts.Text;
             _rowEnergy = energy;
             _rowStar = star;
             ApplyFade();
+            return true;
         }
 
-        // 패널 전체 Modulate 대신 헤더와 행 레이어에 각각 알파를 건다 (배경판은 유휴 알파 하한을 가짐).
         private void ApplyFade()
         {
             float alpha = _fader.Current;
-            var color = new Color(1, 1, 1, alpha);
-            if (_headerLabel != null && IsInstanceValid(_headerLabel))
-                _headerLabel.Modulate = color;
-
-            CardRowFactory.ApplyRowAlpha(Valid(_rowArt), Valid(_rowText), alpha);
-            var energy = Valid(_rowEnergy);
-            if (energy != null) energy.Modulate = color;
-            var star = Valid(_rowStar);
-            if (star != null) star.Modulate = color;
+            CardRowFactory.SetAlpha(_headerLabel, alpha);
+            CardRowFactory.ApplyRowAlpha(_rowArt, _rowText, alpha);
+            CardRowFactory.ApplyCostAlpha(_rowEnergy, _rowStar, alpha);
         }
-
-        private static Control Valid(Control c) => c != null && IsInstanceValid(c) ? c : null;
 
         public override void _Process(double delta)
         {
@@ -208,7 +160,7 @@ namespace sts2decktracker
             if (_fader.Step(delta))
                 ApplyFade();
 
-            if (CombatManager.Instance == null || !CombatManager.Instance.IsInProgress)
+            if (!LocalCombat.InProgress)
             {
                 if (_currentPile != null)
                 {
@@ -222,11 +174,8 @@ namespace sts2decktracker
 
             if (_currentPlayer == null)
             {
-                var combatState = CombatManager.Instance.DebugOnlyGetState();
-                if (combatState == null) return;
-
-                _currentPlayer = LocalContext.GetMe(combatState);
-                if (_currentPlayer?.PlayerCombatState == null) return;
+                _currentPlayer = LocalCombat.TryGetPlayer();
+                if (_currentPlayer == null) return;
             }
 
             var drawPile = _currentPlayer.PlayerCombatState.DrawPile;

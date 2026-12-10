@@ -10,7 +10,9 @@ namespace sts2decktracker
 {
     public partial class CardListPanel : Panel
     {
-        private const float ScrollableBottomY = 790f;
+        // 두 값 모두 기준 해상도 좌표(다른 해상도에서도 같은 좌표계로 움직인다).
+        private const float ScreenBottomY = 1080f;       // 실제 화면 하단: Scrollable이 꺼져 있을 때의 박스 끝
+        private const float ScrollableBottomY = 790f;    // UI를 가리지 않도록 정한 Auto Height의 하단 한계
         private const float PanelVerticalPadding = 20f;
         private const float ButtonStripWidth = 28f;
         private const float ButtonSize = 24f;
@@ -29,7 +31,6 @@ namespace sts2decktracker
         private bool _hasCustomPosition = false;
         private Vector2 _customPosition;
         private readonly Dictionary<string, RowView> _rowsByKey = new();
-        private int _perfRebuildCount; // [PERF] 계측용
         private readonly Random _random = new();
 
         private sealed class RowView
@@ -238,18 +239,10 @@ namespace sts2decktracker
         private void ApplyScrollSettings()
         {
             if (_scrollContainer == null) return;
-            bool scrollable = _settings?.Scrollable ?? false;
-            if (scrollable)
-            {
-                _scrollContainer.SizeFlagsVertical = SizeFlags.ShrinkBegin;
-                if (_cardList != null) _cardList.SizeFlagsVertical = SizeFlags.ShrinkBegin;
-            }
-            else
-            {
-                _scrollContainer.CustomMinimumSize = Vector2.Zero;
-                _scrollContainer.SizeFlagsVertical = SizeFlags.ExpandFill;
-                if (_cardList != null) _cardList.SizeFlagsVertical = SizeFlags.ExpandFill;
-            }
+            // 스크롤 박스는 설정과 무관하게 항상 쓴다. Scrollable이 꺼져 있으면 화면 하단까지(자동 높이)만 보이고,
+            // 넘치면 스크롤된다. 켜져 있으면 Auto Height/수동 높이 중에서 고른다 (UpdateDynamicHeight).
+            _scrollContainer.SizeFlagsVertical = SizeFlags.ShrinkBegin;
+            if (_cardList != null) _cardList.SizeFlagsVertical = SizeFlags.ShrinkBegin;
         }
 
         private void UpdateDynamicHeight()
@@ -258,20 +251,18 @@ namespace sts2decktracker
             float contentH = _cardList.GetMinimumSize().Y;
             float panelH;
 
-            if (_settings?.Scrollable ?? false)
-            {
-                float maxH = (_settings?.ScrollableAutoHeight ?? true)
-                    ? Mathf.Max(50f, ScrollableBottomY - GlobalPosition.Y)
-                    : Mathf.Max(50f, _settings?.ScrollableHeight ?? 200f);
-                float cappedH = Mathf.Min(contentH, maxH);
-                if (_scrollContainer != null)
-                    _scrollContainer.CustomMinimumSize = new Vector2(0, cappedH);
-                panelH = cappedH;
-            }
+            bool scrollable = _settings?.Scrollable ?? false;
+            float maxH;
+            if (!scrollable)
+                maxH = Mathf.Max(50f, ScreenBottomY - PanelVerticalPadding - GlobalPosition.Y);
+            else if (_settings?.ScrollableAutoHeight ?? true)
+                maxH = Mathf.Max(50f, ScrollableBottomY - GlobalPosition.Y);
             else
-            {
-                panelH = contentH;
-            }
+                maxH = Mathf.Max(50f, _settings?.ScrollableHeight ?? 200f);
+            float cappedH = Mathf.Min(contentH, maxH);
+            if (_scrollContainer != null)
+                _scrollContainer.CustomMinimumSize = new Vector2(0, cappedH);
+            panelH = cappedH;
 
             panelH = panelH > 0 ? panelH + PanelVerticalPadding : 0;
 
@@ -301,12 +292,13 @@ namespace sts2decktracker
                 _isDragging = false;
                 _hasCustomPosition = true;
                 _customPosition = GlobalPosition;
+                UpdateDynamicHeight(); // 자동 높이는 Y 위치에 따라 달라진다.
             }
         }
 
         public override void _UnhandledInput(InputEvent @event)
         {
-            if (_scrollContainer == null || !(_settings?.Scrollable ?? false)) return;
+            if (_scrollContainer == null) return;
             if (@event is not InputEventMouseButton mb) return;
             if (mb.ButtonIndex != MouseButton.WheelUp && mb.ButtonIndex != MouseButton.WheelDown) return;
             var rect = new Rect2(_scrollContainer.GlobalPosition, _scrollContainer.Size);
@@ -363,13 +355,9 @@ namespace sts2decktracker
         // _pileWatcher가 갱신 누락을 감지했을 때 호출
         private void OnPileNeedsFullRebuild()
         {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
             UpdateCardList(_pileWatcher.CurrentPile);
             UpdateDynamicHeight();
             _fader.Activate(_settings);
-            sw.Stop();
-            _perfRebuildCount++;
-            GD.Print($"[PERF] {_pileWatcher.PileType} FullRebuild #{_perfRebuildCount} {sw.Elapsed.TotalMilliseconds:F2}ms cards={_pileWatcher.CurrentPile?.Cards.Count} rows={_rowsByKey.Count} reasons=[{_pileWatcher.LastRebuildReasons}] total=[{_pileWatcher.TotalRebuildReasons}]");
         }
 
         private void OnGroupCountChanged(string key, CardModel card, int newCount)
@@ -381,15 +369,12 @@ namespace sts2decktracker
             else
             {
                 // 카드가 파일에서 완전히 빠졌다가(카운트 0인 상태) 다시 들어오는 경우 row를 새로 만들어 붙임
-                var newRow = BuildCardRow(card, newCount);
+                var newRow = AddRow(key, card, newCount);
                 if (newRow != null)
                 {
-                    _cardList.AddChild(newRow.Root);
                     int visibleIndex = _pileWatcher.VisibleIndexOf(key);
                     if (visibleIndex >= 0 && newRow.Root.GetIndex() != visibleIndex)
                         _cardList.MoveChild(newRow.Root, visibleIndex);
-                    _rowsByKey[key] = newRow;
-                    _hover.Register(card, newRow.ClipContainer);
                 }
             }
             UpdateDynamicHeight();
@@ -398,14 +383,7 @@ namespace sts2decktracker
         private void OnGroupCreated(string key, CardModel card)
         {
             RemoveRow(key);
-
-            var row = BuildCardRow(card, 1);
-            if (row != null)
-            {
-                _cardList.AddChild(row.Root);
-                _rowsByKey[key] = row;
-                _hover.Register(card, row.ClipContainer);
-            }
+            AddRow(key, card, 1);
             UpdateDynamicHeight();
         }
 
@@ -423,6 +401,18 @@ namespace sts2decktracker
         }
 
         // ───────────── 행 관리 ─────────────
+
+        // 행을 만들어 목록 끝에 붙이고 등록함
+        private RowView AddRow(string key, CardModel card, int count)
+        {
+            var row = BuildCardRow(card, count);
+            if (row == null) return null;
+
+            _cardList.AddChild(row.Root);
+            _rowsByKey[key] = row;
+            _hover.Register(card, row.ClipContainer);
+            return row;
+        }
 
         private void RemoveRow(string key)
         {
@@ -451,6 +441,15 @@ namespace sts2decktracker
 
             _pileWatcher.ResyncTrackedCards(pile);
 
+            var displayGroups = BuildDisplayOrder(GroupPileCards(pile));
+            _pileWatcher.ShuffledOrder = displayGroups;
+
+            SyncRows(displayGroups);
+        }
+
+        // 파일의 카드를 GroupKey별로 묶어 (대표 카드, 장수)로 만든다.
+        private Dictionary<string, (CardModel card, int count)> GroupPileCards(CardPile pile)
+        {
             var cardGroups = new Dictionary<string, (CardModel card, int count)>();
             foreach (var card in pile.Cards)
             {
@@ -460,31 +459,39 @@ namespace sts2decktracker
                 else
                     cardGroups[key] = (card, 1);
             }
+            return cardGroups;
+        }
 
-            List<(CardModel card, int count)> displayGroups;
+        // 표시 순서를 정한다. 처음이면 정렬 설정대로, 이후엔 기존 순서를 유지한다
+        // (사라진 그룹은 자리를 지키도록 카운트 0으로 남기고, 새 그룹은 뒤에 붙인다).
+        private List<(CardModel card, int count)> BuildDisplayOrder(Dictionary<string, (CardModel card, int count)> cardGroups)
+        {
             if (_pileWatcher.ShuffledOrder == null || _pileWatcher.ShuffledOrder.Count == 0)
             {
-                displayGroups = [.. cardGroups.Values];
-                SortGroups(displayGroups, _settings?.CardSortMode ?? CardSortMode.Random);
+                List<(CardModel card, int count)> sorted = [.. cardGroups.Values];
+                SortGroups(sorted, _settings?.CardSortMode ?? CardSortMode.Random);
+                return sorted;
             }
-            else
+
+            var displayGroups = new List<(CardModel card, int count)>();
+            var remainingCards = new Dictionary<string, (CardModel card, int count)>(cardGroups);
+
+            foreach (var oldGroup in _pileWatcher.ShuffledOrder)
             {
-                displayGroups = new List<(CardModel card, int count)>();
-                var remainingCards = new Dictionary<string, (CardModel card, int count)>(cardGroups);
-
-                foreach (var oldGroup in _pileWatcher.ShuffledOrder)
-                {
-                    string key = _pileWatcher.CachedGroupKey(oldGroup.card);
-                    if (remainingCards.Remove(key, out var newGroup))
-                        displayGroups.Add(newGroup);
-                    else
-                        displayGroups.Add((oldGroup.card, 0));
-                }
-
-                displayGroups.AddRange(remainingCards.Values);
+                string key = _pileWatcher.CachedGroupKey(oldGroup.card);
+                if (remainingCards.Remove(key, out var newGroup))
+                    displayGroups.Add(newGroup);
+                else
+                    displayGroups.Add((oldGroup.card, 0));
             }
-            _pileWatcher.ShuffledOrder = displayGroups;
 
+            displayGroups.AddRange(remainingCards.Values);
+            return displayGroups;
+        }
+
+        // displayGroups에 맞춰 행을 제거/생성/갱신하고 순서를 맞춘다.
+        private void SyncRows(List<(CardModel card, int count)> displayGroups)
+        {
             var desiredKeys = new HashSet<string>();
             foreach (var g in displayGroups)
             {
@@ -510,10 +517,8 @@ namespace sts2decktracker
 
                 if (!_rowsByKey.TryGetValue(key, out var row))
                 {
-                    row = BuildCardRow(group.card, group.count);
+                    row = AddRow(key, group.card, group.count);
                     if (row == null) continue;
-                    _cardList.AddChild(row.Root);
-                    _rowsByKey[key] = row;
                 }
                 else
                 {
@@ -525,9 +530,8 @@ namespace sts2decktracker
                         RebuildCostContainers(row, group.card);
                         row.CostHash = newCostHash;
                     }
+                    _hover.Register(group.card, row.ClipContainer);
                 }
-
-                _hover.Register(group.card, row.ClipContainer);
 
                 if (row.Root.GetIndex() != desiredIndex)
                     _cardList.MoveChild(row.Root, desiredIndex);
@@ -574,7 +578,10 @@ namespace sts2decktracker
                 if (c.CombatState != null)
                     costColor = (int)CardRowFactory.GetPileCostColor(c);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                GD.PrintErr($"[CardListPanel] GetCostHash cost color failed for '{c.Title}': {ex.Message}");
+            }
             bool justUpgraded = c.EnergyCost != null && !c.EnergyCost.CostsX && c.EnergyCost.WasJustUpgraded;
             return HashCode.Combine(energy, star, costColor, justUpgraded);
         }
@@ -626,14 +633,10 @@ namespace sts2decktracker
             float alpha = _fader.Current;
             if (row.Parts != null)
                 CardRowFactory.ApplyRowAlpha(row.Parts, alpha);
-            else if (GodotObject.IsInstanceValid(row.Root))
-                row.Root.Modulate = new Color(1, 1, 1, alpha);
+            else
+                CardRowFactory.SetAlpha(row.Root, alpha);
 
-            var color = new Color(1, 1, 1, alpha);
-            if (row.EnergyCostContainer != null && GodotObject.IsInstanceValid(row.EnergyCostContainer))
-                row.EnergyCostContainer.Modulate = color;
-            if (row.StarCostContainer != null && GodotObject.IsInstanceValid(row.StarCostContainer))
-                row.StarCostContainer.Modulate = color;
+            CardRowFactory.ApplyCostAlpha(row.EnergyCostContainer, row.StarCostContainer, alpha);
         }
 
         private void ApplyFadeToAllRows()

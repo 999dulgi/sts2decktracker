@@ -25,6 +25,16 @@ namespace sts2decktracker
             return _appliedKeywords.TryGetValue(card, out var set) && set.Contains(keyword);
         }
 
+        // 서명 계산용: 효과로 부여된 키워드 집합을 비트마스크로 (없으면 0)
+        internal static int AppliedMask(CardModel card)
+        {
+            if (!_appliedKeywords.TryGetValue(card, out var set)) return 0;
+            int mask = 0;
+            foreach (var kw in set)
+                mask |= 1 << (int)kw;
+            return mask;
+        }
+
         internal static void CarryForward(CardModel oldCard, CardModel newCard)
         {
             if (_appliedKeywords.TryGetValue(oldCard, out var set) && set.Count > 0)

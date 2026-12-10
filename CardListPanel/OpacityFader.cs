@@ -3,7 +3,7 @@ using System;
 
 namespace sts2decktracker
 {
-    // idle/active 투명도 전환 상태. 두 패널이 공유한다.
+    // idle/active 투명도 전환 상태를 관리하는 헬퍼
     internal sealed class OpacityFader
     {
         private const float TransitionSpeed = 5.0f;
@@ -21,7 +21,7 @@ namespace sts2decktracker
             _idleDelaySeconds = settings?.IdleDelaySeconds ?? 2.0f;
         }
 
-        // 현재 값을 목표로 보간한다. 값이 바뀌었으면 true.
+        // 현재 값을 목표로 보간하고 true를 반환. 이미 목표에 도달했으면 false를 반환
         public bool Step(double delta)
         {
             if (Math.Abs(_current - _target) <= 0.01f) return false;
@@ -29,7 +29,7 @@ namespace sts2decktracker
             return true;
         }
 
-        // 카드 변경이 있었을 때: 인텐트 투명도 모드가 아니면 active로 올리고 타이머를 리셋한다.
+        // 카드 변경이 있었을 때 인텐트 투명도 모드가 아니면 active로 올리고 타이머 리셋
         public void Activate(ModSettings settings)
         {
             if (settings?.IntentTransparency ?? false) return;

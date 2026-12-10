@@ -55,16 +55,16 @@ uniform float row_width = 200.0;
 varying float vx;
 
 void vertex() {
-	vx = VERTEX.x;
+    vx = VERTEX.x;
 }
 
 void fragment() {
-	float t = clamp(vx / row_width, 0.0, 1.0);
-	float g = 1.0 - clamp((t - solid) / max(fade, 0.001), 0.0, 1.0);
-	float p = plate_opacity * g;
-	vec4 c = COLOR;
-	c.rgb = mix(c.rgb, plate_color.rgb, p);
-	COLOR = c;
+    float t = clamp(vx / row_width, 0.0, 1.0);
+    float g = 1.0 - clamp((t - solid) / max(fade, 0.001), 0.0, 1.0);
+    float p = plate_opacity * g;
+    vec4 c = COLOR;
+    c.rgb = mix(c.rgb, plate_color.rgb, p);
+    COLOR = c;
 }
 ";
 
@@ -128,17 +128,30 @@ void fragment() {
         // alpha는 OpacityFader의 현재 값. 아트의 Modulate 알파는 셰이더가 읽어 배경 합성 결과 전체에 적용한다.
         public static void ApplyRowAlpha(Control art, Control text, float alpha)
         {
-            var color = new Color(1, 1, 1, alpha);
-            if (art != null) art.Modulate = color;
-            if (text != null) text.Modulate = color;
+            SetAlpha(art, alpha);
+            SetAlpha(text, alpha);
         }
 
         public static void ApplyRowAlpha(CardRowParts parts, float alpha)
             => ApplyRowAlpha(parts.Art, parts.Text, alpha);
 
+        // 코스트 아이콘 컨테이너(에너지/별)는 행의 아트/텍스트와 달리 컨테이너 자체의 Modulate로 알파를 건다.
+        public static void ApplyCostAlpha(Control energy, Control star, float alpha)
+        {
+            SetAlpha(energy, alpha);
+            SetAlpha(star, alpha);
+        }
+
+        // null이거나 이미 해제된 노드는 건너뛰고 흰색 + alpha로 Modulate를 설정한다.
+        public static void SetAlpha(Control control, float alpha)
+        {
+            if (control == null || !GodotObject.IsInstanceValid(control)) return;
+            control.Modulate = new Color(1, 1, 1, alpha);
+        }
+
         // 카드 아트 + 배경 + 카운트/이름 + 배지가 들어간 행. 코스트 아이콘은 호출 측이 Root에 붙인다.
-        // 포트레이트가 없으면 null.
-        public static CardRowParts BuildRowCore(CardModel card, int count, ModSettings settings, string logTag)
+        // 포트레이트가 없으면 null. showCount가 false면 장수 텍스트만 비우고 자리(폭)는 유지한다.
+        public static CardRowParts BuildRowCore(CardModel card, int count, ModSettings settings, string logTag, bool showCount = true)
         {
             var portrait = card.Portrait;
             if (portrait == null) return null;
@@ -166,9 +179,11 @@ void fragment() {
                 MouseFilter = Control.MouseFilterEnum.Ignore,
             };
             textureRect.SetAnchorsPreset(Control.LayoutPreset.FullRect, true);
-            // KeepAspectCovered는 주어진 사각형 안에서 중앙 정렬로 크롭하므로, 아래쪽 오프셋을 키워서
-            // 사각형을 아래로 늘리면 크롭 중심이 아래로 이동해 카드 아트의 더 위쪽이 보인다.
-            textureRect.OffsetBottom = portrait.GetHeight() * 0.4f;
+
+            // 음수면 반대로 사각형을 위로 늘려 아트의 더 아래쪽이 보이게 한다.
+            float artShift = portrait.GetHeight() * Math.Clamp(settings?.ArtOffsetPercent ?? 40, -100, 100) / 100f;
+            if (artShift >= 0) textureRect.OffsetBottom = artShift;
+            else textureRect.OffsetTop = artShift;
             ApplyRowBackground(textureRect, settings);
             clip.AddChild(textureRect);
 
@@ -182,7 +197,7 @@ void fragment() {
 
             var countLabel = new Label
             {
-                Text = count.ToString(),
+                Text = showCount ? count.ToString() : "",
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 CustomMinimumSize = new Vector2(cardHeight, 0),
@@ -208,6 +223,11 @@ void fragment() {
                 nameLabel.CustomMinimumSize = new Vector2(cardImageWidth - reservedForBadges - cardHeight, 0);
                 nameLabel.ClipText = true;
             }
+
+            float nameAvailable = reservedForBadges > 0
+                ? cardImageWidth - reservedForBadges - cardHeight
+                : cardImageWidth - cardHeight;
+            FitNameLabel(nameLabel, nameAvailable, settings);
 
             // 효과 씬이 위에 그려지지 않도록 텍스트를 맨 위로 올린다.
             if (AddAfflictionEffect(textLayer, card, logTag))
@@ -238,6 +258,36 @@ void fragment() {
         public static void StyleCountLabel(Label label, int fontSize)
             => StyleOutlinedLabel(label, fontSize, StsColors.gold, BlackOutline);
 
+        // 이름이 가용 폭을 넘으면 글자 크기를 줄여 맞춘다 (하한: NameMinPercent). 외곽선도 같은 비율로 줄인다.
+        // 폭 측정은 행을 만들 때 한 번만 하므로 페이드/카운트 갱신에는 비용이 없다.
+        public static void FitNameLabel(Label label, float availableWidth, ModSettings settings)
+        {
+            if (settings == null || !settings.AutoShrinkName || availableWidth <= 0) return;
+
+            int baseSize = settings.CardNameFontSize;
+            int minSize = Math.Max(6, (int)Math.Round(baseSize * Math.Clamp(settings.NameMinPercent, 25, 100) / 100.0));
+            var font = label.GetThemeFont("font");
+            string text = label.Text;
+            if (font == null || string.IsNullOrEmpty(text)) return;
+
+            // 외곽선이 글자 바깥으로 번지는 만큼 여유를 둔다.
+            float limit = availableWidth - 4;
+            float WidthAt(int size) => font.GetStringSize(text, HorizontalAlignment.Left, -1, size).X;
+
+            float width = WidthAt(baseSize);
+            if (width <= limit) return;
+
+            int size = Math.Max(minSize, (int)Math.Floor(baseSize * limit / width));
+            while (size > minSize && WidthAt(size) > limit)
+                size--;
+            if (size >= baseSize) return;
+
+            int outline = Math.Max(1, (int)Math.Round(OutlineSize * size / (float)baseSize));
+            label.AddThemeFontSizeOverride("font_size", size);
+            label.AddThemeConstantOverride("outline_size", outline);
+            label.AddThemeConstantOverride("shadow_outline_size", outline);
+        }
+
         public static void StyleNameLabel(Label label, CardModel card, ModSettings settings)
         {
             label.Text = card.Title;
@@ -259,7 +309,7 @@ void fragment() {
             string tempPath = null;
             try
             {
-                tempPath = CardPileWatcher.GetTemporaryKeywordIconPath(card);
+                tempPath = TemporaryKeywordInfo.GetIconPath(card);
             }
             catch (Exception ex)
             {
@@ -326,8 +376,8 @@ void fragment() {
             }
         }
 
-        // res://sts2decktracker/effects/<affliction id>.tscn (예: Hexed -> hexed.tscn).
-        // 효과 씬이 없는 affliction도 있으므로 캐시된 null은 정상이다.
+        // res://sts2decktracker/effects/<affliction id>.tscn (예: Hexed -> hexed.tscn)
+        // 효과 씬이 없는 affliction도 있으므로 캐시된 null은 정상
         private static PackedScene GetAfflictionEffectScene(AfflictionModel affliction)
         {
             string key = affliction.Id.Entry.ToLowerInvariant();
@@ -340,10 +390,6 @@ void fragment() {
             return scene;
         }
 
-        // CardCostHelper.GetEnergyCostColor는 CanPlay()로 "지금 에너지가 부족한가"부터 확인해서, 부족하면
-        // 실제 증가/감소 여부와 무관하게 InsufficientResources를 반환한다. 손패 UI에서는 맞는 동작이지만,
-        // 이 패널은 드로우/디스카드 파일 카드(=지금 낼 수 있는지 자체가 무의미)를 보여주므로 그 게이트를
-        // 우회하고 "기본 코스트 대비 지금 코스트가 바뀌었는지"만으로 직접 판정한다.
         public static CardCostColor GetPileCostColor(CardModel card)
         {
             if (card.EnergyCost == null || card.EnergyCost.CostsX)
