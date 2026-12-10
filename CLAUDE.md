@@ -93,13 +93,15 @@ SettingsUI/
 | `rememberCustomPosition` | bool | false | 게임 종료 후 위치 유지 |
 | `cardColorMode` | int | 2 | 카드 이름 색상 모드 (0=없음, 1=강화/인챈트만, 2=희귀도 포함) |
 | `nameFontPercent` / `countFontPercent` / `costFontPercent` | int | 100 | 자동 글자 크기(카드 높이 기반) 대비 배율(%) |
+| `autoShrinkName` | bool | true | 이름이 행 폭을 넘으면 글자 크기를 자동으로 줄임 (`CardRowFactory.FitNameLabel`) |
+| `nameMinPercent` | int | 60 | 자동 축소 하한 (설정된 이름 글자 크기 대비 %). 뱃지가 있는 행도 같은 하한을 쓴다 (뱃지 폭만큼 가용 폭이 줄어 하한에서 잘릴 수 있음) |
 | `rowBackgroundEnabled` | bool | true | 행 배경 그라디언트 사용 |
 | `rowBackgroundColor` | string | `#0F0F14` | 그라디언트 색 (`#RRGGBB`) |
 | `rowBackgroundOpacity` | float | 0.85 | 왼쪽 단색 구간 불투명도 |
 | `rowBackgroundSolidPercent` | int | 55 | 행 너비 중 단색 유지 비율(%) |
 | `rowBackgroundFadePercent` | int | 45 | 단색 구간 뒤 페이드아웃 구간 너비(%), 0이면 딱딱한 경계 |
-| `scrollable` | bool | false | 스크롤 활성화 |
-| `scrollableAutoHeight` | bool | true | 자동 높이 (750 - Y) |
+| `scrollable` | bool | false | 꺼짐: 항상 화면 하단(Y=1080)까지의 높이로 보이고 넘치면 스크롤. 켜짐: Auto Height(Y=790까지, UI 보호용)/수동 높이 선택 |
+| `scrollableAutoHeight` | bool | true | 자동 높이 (790 - Y). Scrollable이 켜져 있을 때만 의미가 있다 |
 | `scrollableHeight` | int | 400 | 수동 스크롤 높이 |
 
 `CardColorMode` enum은 JSON 직렬화를 위해 `CardColorModeInt`(int)로 저장하고, `CardColorMode` 프로퍼티는 `[JsonIgnore]`.
