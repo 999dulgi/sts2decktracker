@@ -122,9 +122,16 @@ namespace sts2decktracker
     }
 
     // 에온글래스의 시듦(Wither)은 UpgradeInternal을 거치지 않고 FakeUpgrade()로 FakeUpgradeLevel만 올림
-    [HarmonyPatch(typeof(MegaCrit.Sts2.Core.Models.Cards.Wither), nameof(MegaCrit.Sts2.Core.Models.Cards.Wither.FakeUpgrade))]
+    // Wither가 없는 게임 버전에서는 건너뛴다.
+    [HarmonyPatch]
     internal static class WitherFakeUpgradePatch
     {
+        private static readonly System.Reflection.MethodBase Target = CompatTargets.Find(
+            AccessTools.TypeByName("MegaCrit.Sts2.Core.Models.Cards.Wither"), "FakeUpgrade");
+
+        static bool Prepare() => CompatTargets.Require(Target, nameof(WitherFakeUpgradePatch));
+        static System.Reflection.MethodBase TargetMethod() => Target;
+
         public static void Postfix(CardModel __instance) => CardStateBridge.Raise(__instance);
     }
 
