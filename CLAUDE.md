@@ -33,6 +33,7 @@ CardListPanel/
   TopCardTracker.cs            # 맨 위 카드 등록부 (HashSet)
 SettingsUI/
   ModSettings.cs               # 설정 모델 + JSON 직렬화 + UI 진입점
+  SettingsStore.cs             # 설정 파일 입출력 (ModStorage, 옛 파일 마이그레이션/삭제)
   ModSettingsPanelNode.cs      # 인게임 설정 UI 노드 (동작 설정 위주)
   CardAppearanceWindow.cs      # 카드 외형 설정 오버레이 + Strike 미리보기 (초안 복사본 편집, Apply 시 반영)
   SettingsWidgets.cs           # 두 설정창 공용 행 빌더(슬라이더/체크박스/드롭다운/색/버튼)
@@ -78,7 +79,9 @@ SettingsUI/
 
 ## 설정 (`ModSettings`)
 
-**설정 파일 위치:** `%APPDATA%\SlaytheSpire2\DeckTracker.config.json`
+**설정 저장:** `SettingsStore`가 전담. `ModStorage.For("sts2decktracker")`의 `settings.json` (`user://{platform}/{userId}/mod_data/` 아래, 계정별·로컬 전용). `ModStorage`가 없는 게임 버전에서는 DLL 옆의 `DeckTracker.cfg`를 그대로 사용한다.
+
+옛 설정(DLL 옆 `DeckTracker.cfg`, `%APPDATA%\SlaytheSpire2\DeckTracker.config.json`)은 새 저장소가 비어 있을 때 자동 마이그레이션되며, 설정 화면의 "Delete Old Settings Files" 버튼으로 삭제한다. 워크샵 규정(전역 파일시스템 접근 금지)에 걸리는 `System.IO` 코드는 이 파일에만 둔다.
 
 | 필드 | 타입 | 기본값 | 설명 |
 |---|---|---|---|

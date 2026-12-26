@@ -1,6 +1,4 @@
 using System;
-using System.IO;
-using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Godot;
@@ -197,18 +195,13 @@ namespace sts2decktracker
             ActiveOpacity = 1.0f;
         }
 
-        private static readonly string ConfigPath = Path.Combine(
-            Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "",
-            "DeckTracker.cfg"
-        );
-
         public static ModSettings Load()
         {
             try
             {
-                if (File.Exists(ConfigPath))
+                string json = SettingsStore.Read();
+                if (json != null)
                 {
-                    string json = File.ReadAllText(ConfigPath);
                     var loaded = JsonSerializer.Deserialize<ModSettings>(json);
                     if (loaded != null)
                         return loaded;
@@ -225,7 +218,6 @@ namespace sts2decktracker
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
                 var saveData = new
                 {
                     drawPileX = DrawPileX,
@@ -261,7 +253,7 @@ namespace sts2decktracker
                     intentTransparency = IntentTransparency
                 };
                 string json = JsonSerializer.Serialize(saveData, new JsonSerializerOptions { WriteIndented = true });
-                File.WriteAllText(ConfigPath, json);
+                SettingsStore.Write(json);
             }
             catch (Exception ex)
             {

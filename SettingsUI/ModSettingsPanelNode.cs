@@ -12,6 +12,7 @@ namespace sts2decktracker
         private ArrowInputRow _scrollableHeightRow;
         private OptionButton _cardSortModeDropdown;
         private ModSettings _settings;
+        private MegaCrit.Sts2.Core.Nodes.GodotExtensions.NButton _deleteLegacyButton;
         private VBoxContainer _vbox;
 
         public override void _Ready()
@@ -81,6 +82,7 @@ namespace sts2decktracker
 
             _settings = ModSettings.Load();
             RefreshValues();
+            AddDeleteLegacyButton();
 
             _drawPileX.SetupTooltip("X cordinate of draw pile panel");
             _drawPileY.SetupTooltip("Y cordinate of draw pile panel");
@@ -107,10 +109,25 @@ namespace sts2decktracker
             _cardSortModeDropdown.ItemSelected += i => _settings.CardSortMode = (CardSortMode)i;
         }
 
+        // 옛 위치의 설정 파일이 남아 있을 때만 삭제 버튼 표시
+        private void AddDeleteLegacyButton()
+        {
+            _deleteLegacyButton = SettingsWidgets.BuildGameButton("Delete Old Settings Files");
+            _deleteLegacyButton.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+            _deleteLegacyButton.Visible = SettingsStore.HasDeletableLegacyFiles();
+            _vbox.AddChild(_deleteLegacyButton);
+            _deleteLegacyButton.Released += _ =>
+            {
+                SettingsStore.DeleteLegacyFiles();
+                _deleteLegacyButton.Visible = SettingsStore.HasDeletableLegacyFiles();
+            };
+        }
+
         public void Refresh()
         {
             _settings = ModSettings.Load();
             RefreshValues();
+            _deleteLegacyButton.Visible = SettingsStore.HasDeletableLegacyFiles();
         }
 
         private void RefreshValues()
